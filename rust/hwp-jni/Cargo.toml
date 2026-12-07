@@ -1,0 +1,14 @@
+[package]
+name = "hwp-jni"
+version = "1.0.0"
+edition = "2021"
+description = "HWP 뷰어 v1.0.0 Android JNI 다리 — hwp-core 를 Java 에서 부른다"
+
+[lib]
+name = "hwpviewer"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+hwp-core = { path = "../hwp-core" }
+jni = "0.21"

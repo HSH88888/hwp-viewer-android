@@ -1,0 +1,27 @@
+# 빌드 산출물
+build/
+app/build/
+dist/*.apk
+*.apk
+*.aab
+*.idsig
+
+# Rust 빌드 결과
+target/
+
+# 컴파일 중간 산출물
+__pycache__/
+*.pyc
+*.class
+tools/*/out/
+
+# 서명 키·비밀 (저장소에 올리지 않는다)
+*.keystore
+*.jks
+*.p12
+*.pem
+
+# 로컬 설정
+local.properties
+.gradle/
+.kotlin/

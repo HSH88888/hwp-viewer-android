@@ -1,0 +1,13 @@
+[package]
+name = "hwp-core"
+version = "1.0.0"
+edition = "2021"
+description = "순수 Rust HWP 5.0 · HWPX 파서 — 문단·표·내장 그림을 구조로 뽑는다"
+license = "MIT"
+
+[lib]
+name = "hwp_core"
+path = "src/lib.rs"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
