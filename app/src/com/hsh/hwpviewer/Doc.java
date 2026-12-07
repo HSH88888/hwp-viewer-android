@@ -7,7 +7,8 @@ import java.util.Map;
 /**
  * 문서 구조 — 코어(Rust)가 뽑아 준 JSON 을 화면이 쓰는 모양으로 담습니다.
  *
- * 문단(글자 조각들) · 표(칸·병합) · 그림 세 가지만 있습니다.
+ * 문단(글자 조각들 + 글자/문단 모양) · 표(칸·병합·배경·테두리) · 그림 · 글상자 네 가지가 있고,
+ * 용지 설정과 머리말/꼬리말도 함께 담습니다. 블록마다 `path` 가 붙어 편집할 때 그 길로 고칩니다.
  */
 public final class Doc {
     public String fileName = "";
@@ -15,7 +16,12 @@ public final class Doc {
     public String version = "";
     public String title = "";
     public int handle;
+    public int undo;
+    public boolean pageNumber;
+    public final Page page = new Page();
     public final List<Block> blocks = new ArrayList<>();
+    public final List<Block> header = new ArrayList<>();
+    public final List<Block> footer = new ArrayList<>();
     public final List<ImageInfo> images = new ArrayList<>();
 
     public static final class ImageInfo {
@@ -25,36 +31,93 @@ public final class Doc {
         public int height;
     }
 
-    public static final class Run {
-        public String text = "";
+    /** 용지 설정 (HWPUNIT = 1/7200 인치). */
+    public static final class Page {
+        public int w = 59528;
+        public int h = 84188;
+        public int left = 4960;
+        public int right = 4960;
+        public int top = 5952;
+        public int bottom = 2267;
+        public int header = 5952;
+        public int footer = 2267;
+        public int gutter;
+        public boolean landscape;
+    }
+
+    /** 글자 모양. */
+    public static final class Style {
         public float size = 10f;
         public boolean bold;
+        public boolean italic;
+        public boolean underline;
+        public boolean strike;
+        public boolean sans;
+        public boolean pageNum;
+        public int color = 0xFF000000;
+        public Integer shade;
+    }
+
+    public static final class Run {
+        public String text = "";
+        public Style style = new Style();
     }
 
     public abstract static class Block {
-        public int index;
+        public String path = "";
     }
 
     public static final class Para extends Block {
         public String align = "justify";
-        public final List<Run> runs = new ArrayList<>();
+        public float indent;
+        public float marginLeft;
+        public float marginRight;
+        public float spaceBefore;
+        public float spaceAfter;
+        public float lineSpacing = 160f;
         public float size = 10f;
+        public final List<Run> runs = new ArrayList<>();
 
         public String text() {
             StringBuilder out = new StringBuilder();
             for (Run run : runs) {
-                out.append(run.text);
+                if (run.style.pageNum) {
+                    out.append('#');
+                } else {
+                    out.append(run.text);
+                }
             }
             return out.toString();
         }
     }
 
+    public static final class Border {
+        public int kind;
+        public float width = 0.12f;
+        public int color = 0xFF000000;
+
+        public boolean shown() {
+            return kind != 0 && width > 0f;
+        }
+    }
+
+    public static final class CellStyle {
+        public Integer fill;
+        public String valign = "top";
+        public final float[] padding = {141f, 141f, 0f, 0f};
+        public final Border[] borders = {new Border(), new Border(), new Border(), new Border()};
+    }
+
     public static final class Cell {
+        public String path = "";
         public int row;
         public int col;
         public int rowSpan = 1;
         public int colSpan = 1;
-        public int width; // HWPUNIT
+        public int width;
+        public int height;
+        public boolean header;
+        public CellStyle style = new CellStyle();
         public final List<Block> blocks = new ArrayList<>();
 
         public String text() {
@@ -74,6 +137,8 @@ public final class Doc {
     public static final class Table extends Block {
         public int rows;
         public int cols;
+        public float spacing;
+        public final List<Integer> colWidths = new ArrayList<>();
         public final List<Cell> cells = new ArrayList<>();
 
         /** (행, 열) → 칸. 병합으로 덮인 자리는 null. */
@@ -88,6 +153,15 @@ public final class Doc {
             }
             return grid;
         }
+
+        public Cell cell(int row, int col) {
+            for (Cell cell : cells) {
+                if (cell.row == row && cell.col == col) {
+                    return cell;
+                }
+            }
+            return null;
+        }
     }
 
     public static final class Picture extends Block {
@@ -96,13 +170,37 @@ public final class Doc {
         public int height; // HWPUNIT
     }
 
+    /** 글상자. */
+    public static final class Frame extends Block {
+        public int width;
+        public int height;
+        public final List<Block> blocks = new ArrayList<>();
+    }
+
     public static Doc parse(String json) {
         Map<String, Object> root = Json.object(json);
         Doc doc = new Doc();
         doc.handle = Json.integer(root, "handle", 0);
+        doc.undo = Json.integer(root, "undo", 0);
         doc.format = Json.string(root, "format", "");
         doc.version = Json.string(root, "version", "");
         doc.title = Json.string(root, "title", "");
+        doc.pageNumber = Json.bool(root, "pageNumber", false);
+        Object pageValue = root.get("page");
+        if (pageValue instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> map = (Map<String, Object>) pageValue;
+            doc.page.w = Json.integer(map, "w", 59528);
+            doc.page.h = Json.integer(map, "h", 84188);
+            doc.page.left = Json.integer(map, "left", 4960);
+            doc.page.right = Json.integer(map, "right", 4960);
+            doc.page.top = Json.integer(map, "top", 5952);
+            doc.page.bottom = Json.integer(map, "bottom", 2267);
+            doc.page.header = Json.integer(map, "header", 5952);
+            doc.page.footer = Json.integer(map, "footer", 2267);
+            doc.page.gutter = Json.integer(map, "gutter", 0);
+            doc.page.landscape = Json.bool(map, "landscape", false);
+        }
         for (Object item : Json.array(root, "images")) {
             if (!(item instanceof Map)) {
                 continue;
@@ -116,11 +214,14 @@ public final class Doc {
             info.height = Json.integer(map, "h", 0);
             doc.images.add(info);
         }
-        readBlocks(Json.array(root, "blocks"), doc.blocks, new int[]{0});
+        doc.blocks.addAll(readBlocks(Json.array(root, "blocks")));
+        doc.header.addAll(readBlocks(Json.array(root, "header")));
+        doc.footer.addAll(readBlocks(Json.array(root, "footer")));
         return doc;
     }
 
-    private static void readBlocks(List<Object> items, List<Block> out, int[] counter) {
+    public static List<Block> readBlocks(List<Object> items) {
+        List<Block> out = new ArrayList<>();
         for (Object item : items) {
             if (!(item instanceof Map)) {
                 continue;
@@ -130,8 +231,18 @@ public final class Doc {
             String type = Json.string(map, "type", "");
             if ("p".equals(type)) {
                 Para para = new Para();
-                para.index = counter[0]++;
+                para.path = Json.string(map, "path", "");
                 para.align = Json.string(map, "align", "justify");
+                para.indent = number(map, "indent", 0f);
+                para.marginLeft = number(map, "ml", 0f);
+                para.marginRight = number(map, "mr", 0f);
+                para.spaceBefore = number(map, "sb", 0f);
+                para.spaceAfter = number(map, "sa", 0f);
+                para.lineSpacing = number(map, "ls", 160f);
+                if (para.lineSpacing < 50f) {
+                    para.lineSpacing = 50f;
+                }
+                para.size = number(map, "size", 10f);
                 for (Object runItem : Json.array(map, "runs")) {
                     if (!(runItem instanceof Map)) {
                         continue;
@@ -140,23 +251,31 @@ public final class Doc {
                     Map<String, Object> runMap = (Map<String, Object>) runItem;
                     Run run = new Run();
                     run.text = Json.string(runMap, "t", "");
-                    Object size = runMap.get("size");
-                    run.size = size instanceof Number ? ((Number) size).floatValue() : 10f;
-                    run.bold = Json.bool(runMap, "bold", false);
-                    if (run.size <= 0f || run.size > 200f) {
-                        run.size = 10f;
+                    run.style.size = number(runMap, "size", 10f);
+                    if (run.style.size <= 0f || run.style.size > 200f) {
+                        run.style.size = 10f;
                     }
+                    run.style.bold = Json.bool(runMap, "bold", false);
+                    run.style.italic = Json.bool(runMap, "italic", false);
+                    run.style.underline = Json.bool(runMap, "under", false);
+                    run.style.strike = Json.bool(runMap, "strike", false);
+                    run.style.sans = Json.bool(runMap, "sans", false);
+                    run.style.pageNum = Json.bool(runMap, "pg", false);
+                    run.style.color = color(Json.string(runMap, "color", "#000000"), 0xFF000000);
+                    String shade = Json.string(runMap, "shade", "");
+                    run.style.shade = shade.isEmpty() ? null : color(shade, 0);
                     para.runs.add(run);
-                    if (run.size > para.size) {
-                        para.size = run.size;
-                    }
                 }
                 out.add(para);
             } else if ("table".equals(type)) {
                 Table table = new Table();
-                table.index = out.size();
+                table.path = Json.string(map, "path", "");
                 table.rows = Json.integer(map, "rows", 0);
                 table.cols = Json.integer(map, "cols", 0);
+                table.spacing = number(map, "spacing", 0f);
+                for (Object width : Json.array(map, "colw")) {
+                    table.colWidths.add(width instanceof Number ? ((Number) width).intValue() : 0);
+                }
                 for (Object cellItem : Json.array(map, "cells")) {
                     if (!(cellItem instanceof Map)) {
                         continue;
@@ -164,12 +283,43 @@ public final class Doc {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> cellMap = (Map<String, Object>) cellItem;
                     Cell cell = new Cell();
+                    cell.path = Json.string(cellMap, "path", "");
                     cell.row = Json.integer(cellMap, "r", 0);
                     cell.col = Json.integer(cellMap, "c", 0);
                     cell.rowSpan = Math.max(1, Json.integer(cellMap, "rs", 1));
                     cell.colSpan = Math.max(1, Json.integer(cellMap, "cs", 1));
                     cell.width = Json.integer(cellMap, "w", 0);
-                    readBlocks(Json.array(cellMap, "blocks"), cell.blocks, counter);
+                    cell.height = Json.integer(cellMap, "h", 0);
+                    cell.header = Json.bool(cellMap, "header", false);
+                    Object styleValue = cellMap.get("style");
+                    if (styleValue instanceof Map) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> styleMap = (Map<String, Object>) styleValue;
+                        String fill = Json.string(styleMap, "fill", "");
+                        if (!fill.isEmpty() && !"null".equals(fill)) {
+                            cell.style.fill = color(fill, 0xFFFFFFFF);
+                        }
+                        cell.style.valign = Json.string(styleMap, "valign", "top");
+                        List<Object> pad = Json.array(styleMap, "pad");
+                        for (int i = 0; i < pad.size() && i < 4; i++) {
+                            Object value = pad.get(i);
+                            cell.style.padding[i] = value instanceof Number ? ((Number) value).floatValue() : 0f;
+                        }
+                        List<Object> borders = Json.array(styleMap, "borders");
+                        for (int i = 0; i < borders.size() && i < 4; i++) {
+                            Object value = borders.get(i);
+                            if (!(value instanceof Map)) {
+                                continue;
+                            }
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> borderMap = (Map<String, Object>) value;
+                            Border border = cell.style.borders[i];
+                            border.kind = Json.integer(borderMap, "k", 0);
+                            border.width = number(borderMap, "w", 0.12f);
+                            border.color = color(Json.string(borderMap, "c", "#000000"), 0xFF000000);
+                        }
+                    }
+                    cell.blocks.addAll(readBlocks(Json.array(cellMap, "blocks")));
                     table.cells.add(cell);
                 }
                 if (table.rows <= 0 || table.cols <= 0) {
@@ -185,12 +335,44 @@ public final class Doc {
                 out.add(table);
             } else if ("image".equals(type)) {
                 Picture picture = new Picture();
-                picture.index = out.size();
+                picture.path = Json.string(map, "path", "");
                 picture.imageIndex = Json.integer(map, "index", 0);
                 picture.width = Json.integer(map, "w", 0);
                 picture.height = Json.integer(map, "h", 0);
                 out.add(picture);
+            } else if ("frame".equals(type)) {
+                Frame frame = new Frame();
+                frame.path = Json.string(map, "path", "");
+                frame.width = Json.integer(map, "w", 0);
+                frame.height = Json.integer(map, "h", 0);
+                frame.blocks.addAll(readBlocks(Json.array(map, "blocks")));
+                out.add(frame);
             }
+        }
+        return out;
+    }
+
+    private static float number(Map<String, Object> map, String key, float fallback) {
+        Object value = map.get(key);
+        return value instanceof Number ? ((Number) value).floatValue() : fallback;
+    }
+
+    /** "#rrggbb" → ARGB. */
+    public static int color(String value, int fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        String text = value.trim();
+        if (text.startsWith("#")) {
+            text = text.substring(1);
+        }
+        if (text.length() != 6) {
+            return fallback;
+        }
+        try {
+            return 0xFF000000 | Integer.parseInt(text, 16);
+        } catch (NumberFormatException error) {
+            return fallback;
         }
     }
 
@@ -206,10 +388,11 @@ public final class Doc {
             if (block instanceof Para) {
                 out.append(((Para) block).text()).append('\n');
             } else if (block instanceof Table) {
-                Table table = (Table) block;
-                for (Cell cell : table.cells) {
+                for (Cell cell : ((Table) block).cells) {
                     appendText(cell.blocks, out);
                 }
+            } else if (block instanceof Frame) {
+                appendText(((Frame) block).blocks, out);
             }
         }
     }

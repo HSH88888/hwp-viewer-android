@@ -57,14 +57,14 @@ dependencies = [
 
 [[package]]
 name = "hwp-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "hwp-jni"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "hwp-core",
  "jni",

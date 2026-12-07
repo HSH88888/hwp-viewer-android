@@ -1,7 +1,7 @@
 #!/bin/sh
-# HWP 뷰어 v1.0.0 빌드 — Rust 한글 문서 코어(arm64) + Android 앱 + 릴리스 서명.
+# HWP 뷰어 v1.1.0 빌드 — Rust 한글 문서 코어(arm64) + Android 앱 + 릴리스 서명.
 #
-#   sh build.sh              # 전체 빌드 → dist/hwp-viewer-1.0.0.apk
+#   sh build.sh              # 전체 빌드 → dist/hwp-viewer-1.1.0.apk
 #   sh build.sh --no-rust    # Rust 는 그대로 두고 앱만 다시 빌드
 #
 # Gradle 없이 aapt2 → javac → d8 → zipalign → apksigner 순서로 만듭니다.
@@ -15,8 +15,8 @@ JDK=${JAVA_HOME:-/workspace/toolchain/jdk-17.0.21+9}
 CARGO_BIN=${CARGO_HOME:-/workspace/.cargo}/bin
 NDK_CLANG="$SDK/ndk/aarch64-linux-android26-clang.sh"
 
-VERSION=1.0.0
-VCODE=1
+VERSION=1.1.0
+VCODE=2
 KS=app/hwpviewer.keystore
 KS_PASS=hwpviewer2026
 KS_ALIAS=hwpviewer
@@ -66,7 +66,7 @@ if ! "$JDK/bin/javac" -nowarn -source 8 -target 8 \
     -d "$BUILD/classes" @"$BUILD/sources.txt" > "$BUILD/javac.log" 2>&1; then
     echo "!! Java 컴파일 실패:"; grep -v "^Note:" "$BUILD/javac.log" | head -40; exit 1
 fi
-for f in MainActivity ViewerActivity DocView Doc Json Layout PagePainter PdfExport HwpCore Store Ui Search; do
+for f in MainActivity ViewerActivity DocView Doc Json Layout PagePainter PdfExport HwpCore Store Ui Search Hit; do
     [ -f "$BUILD/classes/com/hsh/hwpviewer/$f.class" ] || echo "    (참고) $f.class 없음"
 done
 

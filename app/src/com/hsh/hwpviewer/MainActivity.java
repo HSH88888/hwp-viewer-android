@@ -85,12 +85,13 @@ public class MainActivity extends Activity {
         title.setTypeface(Ui.serifBold);
         header.addView(title);
 
-        TextView subtitle = Ui.label(this, "한글 문서(.hwp · .hwpx)를 그대로 펼쳐 봅니다", 13f, sub);
+        TextView subtitle = Ui.label(this, "한글 문서(.hwp · .hwpx)를 그대로 펼쳐 보고 고칩니다", 13f, sub);
         subtitle.setPadding(0, dp(6), 0, 0);
         header.addView(subtitle);
         root.addView(header);
 
         LinearLayout openRow = new LinearLayout(this);
+        openRow.setOrientation(LinearLayout.HORIZONTAL);
         openRow.setPadding(dp(22), dp(10), dp(22), dp(12));
         TextView open = Ui.label(this, "문서 열기", 15.5f, dark ? 0xFF10221B : 0xFFFFFFFF);
         open.setGravity(Gravity.CENTER);
@@ -102,7 +103,22 @@ public class MainActivity extends Activity {
                 pickDocument();
             }
         });
-        openRow.addView(open, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(0, dp(52), 1.35f);
+        openParams.rightMargin = dp(8);
+        openRow.addView(open, openParams);
+
+        TextView blank = Ui.label(this, "새 문서", 15.5f, ink);
+        blank.setGravity(Gravity.CENTER);
+        blank.setTypeface(Ui.serifBold);
+        blank.setBackground(Ui.box(dark ? Ui.DARK_CARD : Ui.CARD,
+                dark ? Ui.DARK_ACCENT : Ui.ACCENT, 12, this));
+        blank.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                startNewDocument();
+            }
+        });
+        openRow.addView(blank, new LinearLayout.LayoutParams(0, dp(52), 1f));
         root.addView(openRow);
 
         TextView recentTitle = Ui.label(this, "최근 문서", 13f, sub);
@@ -121,7 +137,7 @@ public class MainActivity extends Activity {
         emptyView.setPadding(dp(24), dp(30), dp(24), dp(20));
         recentBox.addView(emptyView);
 
-        TextView footer = Ui.label(this, "표·그림·글자 크기까지 · 인터넷 없이 기기 안에서 읽습니다", 11f, sub);
+        TextView footer = Ui.label(this, "읽기 · 편집 · 서식 · HWPX 저장 — 인터넷 없이 기기 안에서", 11f, sub);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(dp(18), dp(6), dp(18), dp(14));
         root.addView(footer);
@@ -236,6 +252,19 @@ public class MainActivity extends Activity {
             // 붙잡을 수 없는 주소(예: 임시 파일)는 그냥 넘어갑니다.
         }
         openDocument(uri, null);
+    }
+
+    private void startNewDocument() {
+        Intent intent = new Intent(this, ViewerActivity.class);
+        intent.putExtra(ViewerActivity.EXTRA_NEW, true);
+        try {
+            startActivity(intent);
+        } catch (RuntimeException error) {
+            new AlertDialog.Builder(this)
+                    .setMessage("새 문서를 열지 못했어요: " + error.getMessage())
+                    .setPositiveButton("확인", null)
+                    .show();
+        }
     }
 
     private void openDocument(Uri uri, String name) {

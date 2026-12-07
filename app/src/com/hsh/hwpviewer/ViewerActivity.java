@@ -5,22 +5,23 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
-import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -31,38 +32,59 @@ import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
- * 문서를 펼쳐 보는 화면 — 검색 · 글자 크기 · 야간 모드 · 복사 · PDF 저장.
+ * 문서를 펼쳐 보는 화면 — 읽기 · 편집 · 검색 · 글자 크기 · 야간 모드 · PDF · HWPX 저장.
+ *
+ * 편집은 전부 Rust 코어가 하고(문단 글 고치기 · 서식 · 문단 넣기/지우기 · 실행 취소),
+ * 여기서는 무엇을 고를지(탭)와 어떤 서식을 누를지만 정합니다.
  */
 public class ViewerActivity extends Activity {
     public static final String EXTRA_URI = "uri";
     public static final String EXTRA_NAME = "name";
+    public static final String EXTRA_NEW = "new";
+
     private static final int REQUEST_PDF = 2101;
-    private static final float[] FONT_SCALES = {0.85f, 1.0f, 1.24f};
+    private static final int REQUEST_SAVE = 2102;
+    private static final float[] FONT_SCALES = {0.85f, 1.0f, 1.3f};
     private static final String[] FONT_LABELS = {"작게", "보통", "크게"};
+    private static final String[] PALETTE = {
+            "#000000", "#c0392b", "#1f6fd0", "#2e7d32", "#b8860b", "#7b3fa0", "#666666", "#ffffff"
+    };
 
     private Doc doc;
     private DocView docView;
     private ScrollView scrollView;
     private LinearLayout root;
+    private LinearLayout topBar;
     private TextView titleView;
     private TextView pageView;
     private TextView statusView;
     private LinearLayout searchBar;
     private EditText searchInput;
     private TextView hitLabel;
-    private LinearLayout topBar;
     private TextView darkButton;
-    private TextView[] fontButtons = new TextView[3];
+    private TextView modeButton;
+    private TextView fileNameView;
+    private HorizontalScrollView readBarScroll;
+    private HorizontalScrollView editBarScroll;
+    private LinearLayout editBar;
+    private final TextView[] fontButtons = new TextView[3];
+    private TextView boldButton;
+    private TextView italicButton;
+    private TextView underlineButton;
+    private TextView undoButton;
+    private TextView alignButton;
 
     private boolean dark;
+    private boolean editMode;
     private int fontStep = 1;
-    private final List<Hit> hits = new ArrayList<>();
+    private final java.util.List<Hit> hits = new java.util.ArrayList<>();
     private int hitIndex = -1;
     private String pendingPdfName = "문서";
+    private String selectedPath = "";
+    private String selectedText = "";
+    private Uri sourceUri;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,6 +96,10 @@ public class ViewerActivity extends Activity {
             fontStep = 1;
         }
         buildUi();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_NEW, false)) {
+            startNewDocument();
+            return;
+        }
         Uri uri = null;
         if (getIntent() != null && getIntent().getData() != null) {
             uri = getIntent().getData();
@@ -84,6 +110,7 @@ public class ViewerActivity extends Activity {
             showStatus("문서 주소가 없어요. 첫 화면에서 문서를 골라 주세요.", true);
             return;
         }
+        sourceUri = uri;
         load(uri);
     }
 
@@ -114,13 +141,30 @@ public class ViewerActivity extends Activity {
         });
         topBar.addView(back, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
-        titleView = Ui.label(this, "HWP 뷰어", 15.5f, dark ? Ui.DARK_INK : Ui.INK);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setGravity(Gravity.CENTER_VERTICAL);
+        titleView = Ui.label(this, "HWP 뷰어", 14.5f, dark ? Ui.DARK_INK : Ui.INK);
         titleView.setTypeface(Ui.serifBold);
         titleView.setSingleLine(true);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titles.addView(titleView);
+        fileNameView = Ui.label(this, "", 10.5f, dark ? Ui.DARK_SUB : Ui.SUB);
+        fileNameView.setSingleLine(true);
+        titles.addView(fileNameView);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, dp(40), 1f);
         titleParams.leftMargin = dp(4);
-        topBar.addView(titleView, titleParams);
+        topBar.addView(titles, titleParams);
+
+        modeButton = iconButton("편집", 12.5f);
+        modeButton.setContentDescription("편집 모드");
+        modeButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                setEditMode(!editMode);
+            }
+        });
+        topBar.addView(modeButton, new LinearLayout.LayoutParams(dp(50), dp(34)));
 
         darkButton = iconButton("야간", 12.5f);
         darkButton.setContentDescription("야간 모드");
@@ -132,10 +176,183 @@ public class ViewerActivity extends Activity {
                 applyTheme();
             }
         });
-        topBar.addView(darkButton, new LinearLayout.LayoutParams(dp(46), dp(34)));
-        root.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+        LinearLayout.LayoutParams darkParams = new LinearLayout.LayoutParams(dp(46), dp(34));
+        darkParams.leftMargin = dp(4);
+        topBar.addView(darkButton, darkParams);
+        root.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
 
-        root.addView(buildActionBar(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+        // 읽기 도구줄
+        readBarScroll = new HorizontalScrollView(this);
+        readBarScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout readBar = new LinearLayout(this);
+        readBar.setOrientation(LinearLayout.HORIZONTAL);
+        readBar.setGravity(Gravity.CENTER_VERTICAL);
+        readBar.setPadding(dp(10), 0, dp(10), dp(4));
+
+        for (int i = 0; i < FONT_SCALES.length; i++) {
+            final int index = i;
+            TextView button = pill(FONT_LABELS[i], 12f);
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    setFont(index);
+                }
+            });
+            fontButtons[i] = button;
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(32));
+            params.rightMargin = dp(6);
+            readBar.addView(button, params);
+        }
+        readBar.addView(spacer(dp(10)));
+
+        TextView find = pill("검색", 12f);
+        find.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                openSearch();
+            }
+        });
+        LinearLayout.LayoutParams findParams = new LinearLayout.LayoutParams(dp(70), dp(32));
+        findParams.rightMargin = dp(6);
+        readBar.addView(find, findParams);
+
+        TextView copy = pill("복사", 12f);
+        copy.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                copyAll();
+            }
+        });
+        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(dp(58), dp(32));
+        copyParams.rightMargin = dp(6);
+        readBar.addView(copy, copyParams);
+
+        TextView pdf = pill("PDF로 저장", 12f);
+        pdf.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                exportPdf();
+            }
+        });
+        LinearLayout.LayoutParams pdfParams = new LinearLayout.LayoutParams(dp(88), dp(32));
+        pdfParams.rightMargin = dp(6);
+        readBar.addView(pdf, pdfParams);
+
+        TextView save = pill("HWPX로 저장", 12f);
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                saveHwpx();
+            }
+        });
+        readBar.addView(save, new LinearLayout.LayoutParams(dp(96), dp(32)));
+
+        readBarScroll.addView(readBar, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
+        root.addView(readBarScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+
+        // 편집 서식줄
+        editBarScroll = new HorizontalScrollView(this);
+        editBarScroll.setHorizontalScrollBarEnabled(false);
+        editBar = new LinearLayout(this);
+        editBar.setOrientation(LinearLayout.HORIZONTAL);
+        editBar.setGravity(Gravity.CENTER_VERTICAL);
+        editBar.setPadding(dp(10), 0, dp(10), dp(4));
+
+        boldButton = formatButton("B", "굵게", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                applyFormat("bold", "");
+            }
+        });
+        boldButton.setTypeface(Ui.serifBold);
+        editBar.addView(boldButton, formatParams(6));
+
+        italicButton = formatButton("I", "기울임", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                applyFormat("italic", "");
+            }
+        });
+        italicButton.setTypeface(Ui.serifItalic);
+        editBar.addView(italicButton, formatParams(6));
+
+        underlineButton = formatButton("U", "밑줄", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                applyFormat("underline", "");
+            }
+        });
+        editBar.addView(underlineButton, formatParams(6));
+
+        TextView color = formatButton("색", "글자 색", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                pickColor();
+            }
+        });
+        editBar.addView(color, formatParams(6));
+
+        TextView smaller = formatButton("가-", "글자 작게", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                stepFontSize(-1f);
+            }
+        });
+        editBar.addView(smaller, formatParams(6));
+
+        TextView bigger = formatButton("가+", "글자 크게", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                stepFontSize(1f);
+            }
+        });
+        editBar.addView(bigger, formatParams(6));
+
+        alignButton = formatButton("정렬", "문단 정렬", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                cycleAlign();
+            }
+        });
+        editBar.addView(alignButton, formatParams(6));
+
+        TextView add = formatButton("+문단", "문단 넣기", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                addParagraph();
+            }
+        });
+        editBar.addView(add, formatParams(6));
+
+        TextView remove = formatButton("문단−", "문단 지우기", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                deleteParagraph();
+            }
+        });
+        editBar.addView(remove, formatParams(6));
+
+        undoButton = formatButton("실행취소", "실행 취소", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                undo();
+            }
+        });
+        editBar.addView(undoButton, formatParams(6));
+
+        TextView saveEdit = formatButton("HWPX로 저장", "HWPX로 저장", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                saveHwpx();
+            }
+        });
+        editBar.addView(saveEdit, formatParams(0));
+
+        editBarScroll.addView(editBar, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
+        editBarScroll.setVisibility(View.GONE);
+        root.addView(editBarScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
 
         searchBar = buildSearchBar();
         searchBar.setVisibility(View.GONE);
@@ -147,6 +364,12 @@ public class ViewerActivity extends Activity {
         docView = new DocView(this);
         docView.setDark(dark);
         docView.setFontScale(FONT_SCALES[fontStep]);
+        docView.targetListener = new DocView.OnTargetListener() {
+            @Override
+            public void onTarget(Layout.Target target) {
+                onTargetPicked(target);
+            }
+        };
         scrollView.addView(docView, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         scrollView.setOnScrollChangeListener(new View.OnScrollChangeListener() {
@@ -162,77 +385,34 @@ public class ViewerActivity extends Activity {
         bottom.setGravity(Gravity.CENTER_VERTICAL);
         bottom.setPadding(dp(14), dp(4), dp(14), dp(8));
         statusView = Ui.label(this, "", 11f, dark ? Ui.DARK_SUB : Ui.SUB);
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         bottom.addView(statusView, new LinearLayout.LayoutParams(0, dp(24), 1f));
         pageView = Ui.label(this, "", 11f, dark ? Ui.DARK_SUB : Ui.SUB);
         pageView.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        bottom.addView(pageView, new LinearLayout.LayoutParams(dp(90), dp(24)));
+        bottom.addView(pageView, new LinearLayout.LayoutParams(dp(96), dp(24)));
         root.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)));
 
         setContentView(root);
         applyTheme();
     }
 
-    private LinearLayout buildActionBar() {
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(10), 0, dp(10), dp(4));
+    private TextView formatButton(String text, String description, View.OnClickListener listener) {
+        TextView view = Ui.label(this, text, 12.5f, dark ? Ui.DARK_INK : Ui.INK);
+        view.setGravity(Gravity.CENTER);
+        view.setTypeface(Ui.serif);
+        view.setContentDescription(description);
+        view.setBackground(Ui.box(dark ? Ui.DARK_CARD : Ui.CARD, dark ? Ui.DARK_LINE : Ui.LINE, 8, this));
+        view.setOnClickListener(listener);
+        return view;
+    }
 
-        for (int i = 0; i < FONT_SCALES.length; i++) {
-            final int index = i;
-            TextView button = pill(FONT_LABELS[i], 12f);
-            button.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View view) {
-                    setFont(index);
-                }
-            });
-            fontButtons[i] = button;
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(32));
-            params.rightMargin = dp(6);
-            bar.addView(button, params);
-        }
-        bar.addView(spacer(dp(10)));
-
-        TextView find = pill("검색", 12f);
-        find.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                openSearch();
-            }
-        });
-        LinearLayout.LayoutParams findParams = new LinearLayout.LayoutParams(dp(74), dp(32));
-        findParams.rightMargin = dp(6);
-        bar.addView(find, findParams);
-
-        TextView copy = pill("복사", 12f);
-        copy.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                copyAll();
-            }
-        });
-        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(dp(58), dp(32));
-        copyParams.rightMargin = dp(6);
-        bar.addView(copy, copyParams);
-
-        TextView pdf = pill("PDF로 저장", 12f);
-        pdf.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                exportPdf();
-            }
-        });
-        bar.addView(pdf, new LinearLayout.LayoutParams(dp(88), dp(32)));
-
-        scroll.addView(bar, new HorizontalScrollView.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
-        LinearLayout wrapper = new LinearLayout(this);
-        wrapper.setOrientation(LinearLayout.VERTICAL);
-        wrapper.addView(scroll);
-        return wrapper;
+    private LinearLayout.LayoutParams formatParams(int rightMargin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        params.rightMargin = dp(rightMargin);
+        params.leftMargin = dp(2);
+        return params;
     }
 
     private LinearLayout buildSearchBar() {
@@ -325,10 +505,16 @@ public class ViewerActivity extends Activity {
         root.setBackgroundColor(desk);
         scrollView.setBackgroundColor(desk);
         titleView.setTextColor(ink);
+        fileNameView.setTextColor(sub);
         statusView.setTextColor(sub);
         pageView.setTextColor(sub);
         darkButton.setText(dark ? "주간" : "야간");
         darkButton.setTextColor(ink);
+        modeButton.setText(editMode ? "읽기" : "편집");
+        modeButton.setTextColor(editMode ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : ink);
+        modeButton.setBackground(Ui.box(
+                editMode ? (dark ? Ui.DARK_ACCENT_SOFT : Ui.ACCENT_SOFT) : (dark ? Ui.DARK_CARD : Ui.CARD),
+                editMode ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : (dark ? Ui.DARK_LINE : Ui.LINE), 8, this));
         if (hitLabel != null) {
             hitLabel.setTextColor(sub);
         }
@@ -342,12 +528,32 @@ public class ViewerActivity extends Activity {
                     active ? (dark ? Ui.DARK_ACCENT_SOFT : Ui.ACCENT_SOFT) : (dark ? Ui.DARK_CARD : Ui.CARD),
                     active ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : (dark ? Ui.DARK_LINE : Ui.LINE), 8, this));
         }
+        restyleEditBar(ink);
         if (docView != null) {
             docView.setDark(dark);
         }
     }
 
-    // ── 문서 열기
+    private void restyleEditBar(int ink) {
+        if (editBar == null) {
+            return;
+        }
+        for (int i = 0; i < editBar.getChildCount(); i++) {
+            View child = editBar.getChildAt(i);
+            if (child instanceof TextView) {
+                TextView view = (TextView) child;
+                view.setTextColor(ink);
+                view.setBackground(Ui.box(dark ? Ui.DARK_CARD : Ui.CARD,
+                        dark ? Ui.DARK_LINE : Ui.LINE, 8, this));
+            }
+        }
+        if (undoButton != null) {
+            boolean canUndo = doc != null && doc.undo > 0;
+            undoButton.setTextColor(canUndo ? ink : (dark ? Ui.DARK_SUB : Ui.SUB));
+        }
+    }
+
+    // ── 문서 열기 · 새 문서
 
     private void showStatus(String message, boolean error) {
         statusView.setText(message);
@@ -355,6 +561,24 @@ public class ViewerActivity extends Activity {
         if (error) {
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void startNewDocument() {
+        showStatus("새 문서를 만드는 중…", false);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeNew();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        onOpened(json, "새 문서.hwpx", null);
+                        setEditMode(true);
+                        showStatus("새 문서 — 빈 문단을 탭해 글을 넣으세요.", false);
+                    }
+                });
+            }
+        }, "hwp-new").start();
     }
 
     private void load(final Uri uri) {
@@ -423,14 +647,19 @@ public class ViewerActivity extends Activity {
             shown = doc.title.trim();
         }
         titleView.setText(shown);
+        fileNameView.setText(name);
         pendingPdfName = stripExtension(name);
+        docView.editMode = editMode;
         docView.setDoc(doc);
         loadImages(doc);
-        Store.remember(this, uri.toString(), name);
+        if (uri != null) {
+            Store.remember(this, uri.toString(), name);
+        }
         int paras = doc.blocks.size();
         String format = "hwpx".equals(doc.format) ? "HWPX" : "HWP";
         showStatus(format + " · 문단 " + paras + "개 · 그림 " + doc.images.size() + "개", false);
         updatePageLabel();
+        restyleEditBar(dark ? Ui.DARK_INK : Ui.INK);
         scrollView.post(new Runnable() {
             @Override
             public void run() {
@@ -582,6 +811,305 @@ public class ViewerActivity extends Activity {
         return dot > 0 ? name.substring(0, dot) : name;
     }
 
+    // ── 편집 모드
+
+    private void setEditMode(boolean on) {
+        editMode = on;
+        docView.editMode = on;
+        docView.selected = null;
+        readBarScroll.setVisibility(on ? View.GONE : View.VISIBLE);
+        editBarScroll.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (!on) {
+            selectedPath = "";
+            selectedText = "";
+        }
+        applyTheme();
+        docView.invalidate();
+        if (on) {
+            showStatus("고칠 문단이나 표 칸을 탭하세요.", false);
+        } else if (doc != null) {
+            showStatus("읽기 모드", false);
+        }
+    }
+
+    private void onTargetPicked(Layout.Target target) {
+        selectedPath = target.path;
+        selectedText = target.text;
+        String label = selectedText.length() > 24 ? selectedText.substring(0, 24) + "…" : selectedText;
+        showStatus("고를 곳: " + (label.isEmpty() ? "(빈 문단)" : label), false);
+        promptEdit(target);
+    }
+
+    private void promptEdit(final Layout.Target target) {
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(3);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setText(target.text);
+        input.setSelection(input.getText().length());
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        input.setTextColor(dark ? Ui.DARK_INK : Ui.INK);
+        input.setBackgroundColor(dark ? Ui.DARK_CARD : Color.WHITE);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        builder.setTitle(target.cell ? "표 칸 고치기" : "문단 고치기");
+        builder.setView(input);
+        builder.setPositiveButton("저장", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                commitText(target.path, input.getText().toString());
+            }
+        });
+        builder.setNegativeButton("취소", null);
+        builder.setNeutralButton("문단 지우기", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                deleteParagraphAt(target.path);
+            }
+        });
+        builder.show();
+    }
+
+    private void commitText(final String path, final String text) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeSetText(doc.handle, path, text);
+                applyResult(json, "글을 고쳤어요.");
+            }
+        }, "hwp-edit").start();
+    }
+
+    private void applyFormat(final String field, final String value) {
+        if (doc == null) {
+            return;
+        }
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final int handle = doc.handle;
+        final String path = selectedPath;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeFormat(handle, path, field, value);
+                applyResult(json, null);
+            }
+        }, "hwp-format").start();
+    }
+
+    private void stepFontSize(float delta) {
+        if (doc == null) {
+            return;
+        }
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        float base = 11f;
+        Doc.Para para = findPara(doc.blocks, selectedPath);
+        if (para != null && para.size > 0) {
+            base = para.size;
+        }
+        float next = Math.max(6f, Math.min(72f, base + delta));
+        applyFormat("size", String.valueOf(next));
+    }
+
+    private void cycleAlign() {
+        if (doc == null || selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Doc.Para para = findPara(doc.blocks, selectedPath);
+        String current = para == null ? "justify" : para.align;
+        String next;
+        switch (current) {
+            case "left":
+                next = "center";
+                break;
+            case "center":
+                next = "right";
+                break;
+            case "right":
+                next = "justify";
+                break;
+            default:
+                next = "left";
+                break;
+        }
+        alignButton.setText(alignLabel(next));
+        applyFormat("align", next);
+    }
+
+    private static String alignLabel(String align) {
+        switch (align) {
+            case "left":
+                return "왼쪽";
+            case "center":
+                return "가운데";
+            case "right":
+                return "오른쪽";
+            default:
+                return "양쪽";
+        }
+    }
+
+    private void addParagraph() {
+        if (doc == null) {
+            return;
+        }
+        final String path = selectedPath;
+        final int handle = doc.handle;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeAddParagraph(handle, path);
+                applyResult(json, "문단을 넣었어요.");
+            }
+        }, "hwp-add").start();
+    }
+
+    private void deleteParagraph() {
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 지울 문단을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        deleteParagraphAt(selectedPath);
+    }
+
+    private void deleteParagraphAt(final String path) {
+        if (doc == null) {
+            return;
+        }
+        final int handle = doc.handle;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeDeleteParagraph(handle, path);
+                applyResult(json, "문단을 지웠어요.");
+            }
+        }, "hwp-del").start();
+    }
+
+    private void undo() {
+        if (doc == null) {
+            return;
+        }
+        final int handle = doc.handle;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeUndo(handle);
+                applyResult(json, "되돌렸어요.");
+            }
+        }, "hwp-undo").start();
+    }
+
+    private void pickColor() {
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] names = {"검정", "빨강", "파랑", "초록", "황토", "보라", "회색", "흰색"};
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        builder.setTitle("글자 색");
+        builder.setItems(names, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                applyFormat("color", PALETTE[which]);
+            }
+        });
+        builder.show();
+    }
+
+    /** 코어가 돌려준 JSON 으로 화면을 다시 그립니다. */
+    private void applyResult(final String json, final String message) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = json != null && json.contains("\"ok\":true");
+                if (!ok) {
+                    String error = readError(json);
+                    showStatus(error.isEmpty() ? "고치지 못했어요." : error, true);
+                    return;
+                }
+                Doc next;
+                try {
+                    next = Doc.parse(json);
+                } catch (RuntimeException problem) {
+                    showStatus("고친 문서를 읽지 못했어요.", true);
+                    return;
+                }
+                next.fileName = doc.fileName;
+                next.title = doc.title;
+                doc = next;
+                docView.selected = null;
+                docView.refresh(doc);
+                restyleEditBar(dark ? Ui.DARK_INK : Ui.INK);
+                updatePageLabel();
+                if (message != null) {
+                    showStatus(message, false);
+                } else {
+                    showStatus("고쳤어요 · 되돌리기 " + doc.undo + "단계", false);
+                }
+            }
+        });
+    }
+
+    private static Doc.Para findPara(java.util.List<Doc.Block> blocks, String path) {
+        String[] parts = path.split(":");
+        java.util.List<Doc.Block> level = blocks;
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i];
+            if (part.startsWith("c")) {
+                continue;
+            }
+            if (!part.startsWith("b")) {
+                return null;
+            }
+            int index;
+            try {
+                index = Integer.parseInt(part.substring(1));
+            } catch (NumberFormatException error) {
+                return null;
+            }
+            if (index < 0 || index >= level.size()) {
+                return null;
+            }
+            Doc.Block block = level.get(index);
+            if (i == parts.length - 1) {
+                return block instanceof Doc.Para ? (Doc.Para) block : null;
+            }
+            if (block instanceof Doc.Table) {
+                Doc.Table table = (Doc.Table) block;
+                String cellPart = parts[++i];
+                String[] rc = cellPart.substring(1).split(",");
+                int row = parseIntOr(rc[0], 0);
+                int col = rc.length > 1 ? parseIntOr(rc[1], 0) : 0;
+                Doc.Cell cell = table.cell(row, col);
+                if (cell == null) {
+                    return null;
+                }
+                level = cell.blocks;
+            } else if (block instanceof Doc.Frame) {
+                level = ((Doc.Frame) block).blocks;
+            } else {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static int parseIntOr(String value, int fallback) {
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException error) {
+            return fallback;
+        }
+    }
+
     // ── 글자 크기 · 야간
 
     private void setFont(int step) {
@@ -606,7 +1134,7 @@ public class ViewerActivity extends Activity {
             pageView.setText("");
             return;
         }
-        int y = scrollView.getScrollY() + scrollView.getHeight() / 2;
+        int y = scrollView.getScrollY() + scrollView.getHeight() / 3;
         int page = docView.layout.pageOf(y);
         pageView.setText((page + 1) + " / " + pages + " 쪽");
     }
@@ -614,6 +1142,9 @@ public class ViewerActivity extends Activity {
     // ── 검색
 
     private void openSearch() {
+        if (editMode) {
+            setEditMode(false);
+        }
         searchBar.setVisibility(View.VISIBLE);
         searchInput.requestFocus();
         InputShow();
@@ -623,11 +1154,10 @@ public class ViewerActivity extends Activity {
         searchInput.post(new Runnable() {
             @Override
             public void run() {
-                android.view.inputmethod.InputMethodManager manager =
-                        (android.view.inputmethod.InputMethodManager)
-                                getSystemService(Context.INPUT_METHOD_SERVICE);
+                InputMethodManager manager =
+                        (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (manager != null) {
-                    manager.showSoftInput(searchInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                    manager.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT);
                 }
             }
         });
@@ -641,8 +1171,8 @@ public class ViewerActivity extends Activity {
         docView.currentHit = -1;
         hitIndex = -1;
         docView.invalidate();
-        android.view.inputmethod.InputMethodManager manager =
-                (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        InputMethodManager manager =
+                (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (manager != null) {
             manager.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
         }
@@ -702,7 +1232,7 @@ public class ViewerActivity extends Activity {
         docView.invalidate();
         hitLabel.setText((index + 1) + "/" + hits.size());
         Hit hit = hits.get(index);
-        float y = docView.yOf(hit.block, hit.start);
+        float y = docView.yOf(hit.path, hit.start);
         if (y >= 0) {
             final int target = Math.max(0, (int) (y - scrollView.getHeight() * 0.32f));
             scrollView.post(new Runnable() {
@@ -714,7 +1244,7 @@ public class ViewerActivity extends Activity {
         }
     }
 
-    // ── 복사 · PDF
+    // ── 복사 · PDF · HWPX 저장
 
     private void copyAll() {
         if (doc == null) {
@@ -747,49 +1277,107 @@ public class ViewerActivity extends Activity {
         }
     }
 
+    private void saveHwpx() {
+        if (doc == null) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, stripExtension(doc.fileName) + ".hwpx");
+        try {
+            startActivityForResult(intent, REQUEST_SAVE);
+        } catch (RuntimeException error) {
+            Toast.makeText(this, "저장할 곳을 열지 못했어요.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_PDF || resultCode != RESULT_OK || data == null || data.getData() == null) {
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
         final Uri target = data.getData();
-        Toast.makeText(this, "PDF 를 만드는 중…", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String message;
-                try {
-                    OutputStream out = getContentResolver().openOutputStream(target);
-                    if (out == null) {
-                        throw new IllegalStateException("저장할 곳을 열 수 없어요");
-                    }
-                    PdfExport.Result result;
+        if (requestCode == REQUEST_PDF) {
+            Toast.makeText(this, "PDF 를 만드는 중…", Toast.LENGTH_SHORT).show();
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String message;
                     try {
-                        result = PdfExport.write(ViewerActivity.this, doc, docView.bitmaps, out);
-                    } finally {
-                        out.close();
+                        OutputStream out = getContentResolver().openOutputStream(target);
+                        if (out == null) {
+                            throw new IllegalStateException("저장할 곳을 열 수 없어요");
+                        }
+                        PdfExport.Result result;
+                        try {
+                            result = PdfExport.write(ViewerActivity.this, doc, docView.bitmaps, out);
+                        } finally {
+                            out.close();
+                        }
+                        message = result.message;
+                    } catch (Exception error) {
+                        message = "PDF 저장에 실패했어요: " + error.getMessage();
                     }
-                    message = result.message;
-                } catch (Exception error) {
-                    message = "PDF 저장에 실패했어요: " + error.getMessage();
+                    final String text = message;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(ViewerActivity.this, text, Toast.LENGTH_LONG).show();
+                            showStatus(text, false);
+                        }
+                    });
                 }
-                final String text = message;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        Toast.makeText(ViewerActivity.this, text, Toast.LENGTH_LONG).show();
-                        showStatus(text, false);
+            }, "hwp-pdf").start();
+        } else if (requestCode == REQUEST_SAVE) {
+            final int handle = doc.handle;
+            Toast.makeText(this, "HWPX 를 저장하는 중…", Toast.LENGTH_SHORT).show();
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final byte[] bytes = HwpCore.nativeSave(handle);
+                    String message;
+                    if (bytes == null || bytes.length == 0) {
+                        String reason = HwpCore.nativeSaveError(handle);
+                        message = "HWPX 저장에 실패했어요" + (reason == null || reason.isEmpty() ? "." : ": " + reason);
+                    } else {
+                        try {
+                            OutputStream out = getContentResolver().openOutputStream(target);
+                            if (out == null) {
+                                throw new IllegalStateException("저장할 곳을 열 수 없어요");
+                            }
+                            try {
+                                out.write(bytes);
+                            } finally {
+                                out.close();
+                            }
+                            message = "HWPX 로 저장했어요 (" + (bytes.length / 1024) + " KB)";
+                        } catch (Exception error) {
+                            message = "저장에 실패했어요: " + error.getMessage();
+                        }
                     }
-                });
-            }
-        }, "hwp-pdf").start();
+                    final String text = message;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(ViewerActivity.this, text, Toast.LENGTH_LONG).show();
+                            showStatus(text, false);
+                        }
+                    });
+                }
+            }, "hwp-save").start();
+        }
     }
 
     @Override
     public void onBackPressed() {
         if (searchBar != null && searchBar.getVisibility() == View.VISIBLE) {
             closeSearch();
+            return;
+        }
+        if (editMode) {
+            setEditMode(false);
             return;
         }
         super.onBackPressed();

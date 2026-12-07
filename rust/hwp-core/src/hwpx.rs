@@ -1,20 +1,42 @@
-//! `.hwpx` (HWPX) 읽기 — ZIP 안의 `Contents/section*.xml` 과 `BinData/*`.
+//! `.hwpx` (HWPX) 읽기 — ZIP 안의 `Contents/header.xml` · `Contents/section*.xml` · `BinData/*`.
 //!
-//! `<hp:p>`(문단) 안의 `<hp:run>` → `<hp:t>`(글자), `<hp:tbl>`(표), `<hp:pic>`(그림)을
-//! 문서 순서대로 펼쳐 블록 목록으로 만듭니다.
+//! `header.xml` 의 `charPr`(크기·굵기·기울임·밑줄·취소선·글자색·음영) · `paraPr`(정렬·여백·
+//! 줄간격) · `borderFill`(테두리·배경) 을 먼저 읽어 두고, `section*.xml` 의
+//! `<hp:p>`(문단) → `<hp:run>` → `<hp:t>`(글자)·`<hp:tbl>`(표)·`<hp:pic>`(그림)·`<hp:drawText>`
+//! (글상자)를 문서 순서대로 펼칩니다.
 
 use crate::hwp::decode_image;
+use crate::style;
 use crate::xml::{self, Tree};
 use crate::zip::Zip;
-use crate::{err, Align, Block, Cell, Doc, Image, ImageKind, Para, Result, Table};
+use crate::{
+    err, Align, Block, Border, Cell, CellStyle, CharStyle, Doc, Image, ImageKind, PageSetup, Para,
+    ParaStyle, Result, Table, VAlign,
+};
 use std::collections::HashMap;
 
 const MAX_DEPTH: usize = 64;
 
+#[derive(Default)]
 struct Styles {
-    chars: HashMap<u32, (f32, bool)>,
-    paras: HashMap<u32, Align>,
-    default_size: f32,
+    chars: HashMap<u32, CharStyle>,
+    paras: HashMap<u32, ParaStyle>,
+    fills: HashMap<u32, CellStyle>,
+    default_char: CharStyle,
+}
+
+impl Styles {
+    fn char_style(&self, id: u32) -> CharStyle {
+        self.chars.get(&id).cloned().unwrap_or_else(|| self.default_char.clone())
+    }
+
+    fn para_style(&self, id: u32) -> ParaStyle {
+        self.paras.get(&id).cloned().unwrap_or_default()
+    }
+
+    fn fill(&self, id: u32) -> CellStyle {
+        self.fills.get(&id).cloned().unwrap_or_default()
+    }
 }
 
 pub fn parse(data: &[u8]) -> Result<Doc> {
@@ -40,26 +62,49 @@ pub fn parse(data: &[u8]) -> Result<Doc> {
             None => continue,
         };
         let tree = xml::parse(&source)?;
+        let mut scratch = Doc::new("hwpx");
         let mut context = Context {
             zip: &zip,
             manifest: &manifest,
             styles: &styles,
             images: Vec::new(),
             by_id: HashMap::new(),
+            page_done: false,
         };
         let mut blocks = Vec::new();
-        collect_blocks(&tree, tree.root, &mut context, &mut blocks, 0);
+        collect_blocks(&tree, tree.root, &mut context, &mut blocks, 0, &mut scratch);
+        // 첫 구역의 용지·머리말·꼬리말만 문서 전체 설정으로 씁니다.
+        if doc.page == PageSetup::default() && scratch.page != PageSetup::default() {
+            doc.page = scratch.page.clone();
+        } else if !context.page_done && scratch.page != PageSetup::default() {
+            doc.page = scratch.page.clone();
+        }
+        if doc.header.is_empty() {
+            doc.header = scratch.header.clone();
+        }
+        if doc.footer.is_empty() {
+            doc.footer = scratch.footer.clone();
+        }
         // 이미지 번호는 문서 전체에서 이어지도록 다시 매깁니다.
         let offset = doc.images.len();
         let mut remap: HashMap<usize, usize> = HashMap::new();
-        for (local, _image) in context.images.iter().enumerate() {
+        for local in 0..context.images.len() {
             remap.insert(local, offset + local);
         }
         for block in &mut blocks {
             remap_images(block, &remap);
         }
+        for block in &mut doc.header {
+            remap_images(block, &remap);
+        }
+        for block in &mut doc.footer {
+            remap_images(block, &remap);
+        }
         doc.images.extend(context.images);
         doc.blocks.extend(blocks);
+    }
+    if doc.blocks.is_empty() {
+        doc.blocks.push(Block::P(Para::new(ParaStyle::default())));
     }
     Ok(doc)
 }
@@ -76,6 +121,11 @@ fn remap_images(block: &mut Block, remap: &HashMap<usize, usize>) {
                 for inner in &mut cell.blocks {
                     remap_images(inner, remap);
                 }
+            }
+        }
+        Block::Frame { blocks, .. } => {
+            for inner in blocks {
+                remap_images(inner, remap);
             }
         }
         Block::P(_) => {}
@@ -103,9 +153,12 @@ fn section_files(zip: &Zip) -> Vec<String> {
 fn read_version(zip: &Zip) -> Option<String> {
     let text = zip.get_string("version.xml")?;
     let tree = xml::parse(&text).ok()?;
-    find_first(&tree, "version").and_then(|idx| {
+    find_first(&tree, "HCFVersion").and_then(|idx| {
         let node = tree.node(idx);
-        node.attr("version").map(|v| v.to_string()).or_else(|| node.attr("major").map(|m| m.to_string()))
+        let major = node.attr("major").unwrap_or("5");
+        let minor = node.attr("minor").unwrap_or("1");
+        let micro = node.attr("micro").unwrap_or("0");
+        Some(format!("{major}.{minor}.{micro}"))
     })
 }
 
@@ -131,8 +184,7 @@ fn read_manifest(zip: &Zip) -> HashMap<String, String> {
         Ok(t) => t,
         Err(_) => return out,
     };
-    for (index, node) in tree.nodes.iter().enumerate() {
-        let _ = index;
+    for node in tree.nodes.iter() {
         if node.name == "item" {
             if let (Some(id), Some(href)) = (node.attr("id"), node.attr("href")) {
                 out.insert(id.to_string(), href.to_string());
@@ -143,48 +195,187 @@ fn read_manifest(zip: &Zip) -> HashMap<String, String> {
 }
 
 fn read_styles(zip: &Zip) -> Styles {
-    let mut chars = HashMap::new();
-    let mut paras = HashMap::new();
-    let mut default_size = 10.0f32;
+    let mut styles = Styles::default();
+    styles.default_char = CharStyle::plain(10.0);
     let text = match zip.get_string("Contents/header.xml") {
         Some(v) => v,
-        None => return Styles { chars, paras, default_size },
+        None => return styles,
     };
     let tree = match xml::parse(&text) {
         Ok(t) => t,
-        Err(_) => return Styles { chars, paras, default_size },
+        Err(_) => return styles,
     };
-    for (index, node) in tree.nodes.iter().enumerate() {
+
+    // 글꼴 계열 — 한글 글꼴 아이디별로 고딕인지.
+    let mut fonts: HashMap<u32, bool> = HashMap::new();
+    for node in tree.nodes.iter() {
+        if node.name != "fontface" || node.attr_or("lang", "") != "HANGUL" {
+            continue;
+        }
+        for child in &node.children {
+            let font = tree.node(*child);
+            if font.name != "font" {
+                continue;
+            }
+            let id = font.attr_u32("id").unwrap_or(0);
+            let face = font.attr_or("face", "");
+            let mut sans = style::is_sans_font(&face);
+            for part in &font.children {
+                let info = tree.node(*part);
+                if info.name == "typeInfo" {
+                    if let Some(family) = info.attr("familyType") {
+                        sans = style::is_sans_family(family) || sans;
+                    }
+                }
+            }
+            fonts.insert(id, sans);
+        }
+    }
+
+    for node in tree.nodes.iter() {
         match node.name.as_str() {
             "charPr" => {
                 let id = node.attr_u32("id").unwrap_or(0);
-                let height = node.attr("height").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(1000.0);
-                let size = if (100.0..20000.0).contains(&height) { height / 100.0 } else { 10.0 };
-                let bold = node
-                    .children
-                    .iter()
-                    .any(|child| tree.node(*child).name == "bold");
-                chars.insert(id, (size, bold));
+                let style = read_char_pr(&tree, node, &fonts);
                 if id == 0 {
-                    default_size = size;
+                    styles.default_char = style.clone();
                 }
-                let _ = index;
+                styles.chars.insert(id, style);
             }
             "paraPr" => {
                 let id = node.attr_u32("id").unwrap_or(0);
-                let mut align = Align::Justify;
-                for child in &node.children {
-                    let item = tree.node(*child);
-                    if item.name == "align" {
-                        align = Align::from_hwpx(item.attr_or("horizontal", "JUSTIFY").as_str());
-                    }
-                }
-                paras.insert(id, align);
+                styles.paras.insert(id, read_para_pr(&tree, node));
+            }
+            "borderFill" => {
+                let id = node.attr_u32("id").unwrap_or(0);
+                styles.fills.insert(id, read_border_fill(&tree, node));
             }
             _ => {}
         }
     }
-    Styles { chars, paras, default_size }
+    styles
+}
+
+fn read_char_pr(tree: &Tree, node: &xml::Node, fonts: &HashMap<u32, bool>) -> CharStyle {
+    let height = node.attr("height").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(1000.0);
+    let size = if (50.0..=409600.0).contains(&height) { height / 100.0 } else { 10.0 };
+    let color = node.attr("textColor").and_then(style::parse_hex).unwrap_or(0);
+    let shade = node
+        .attr("shadeColor")
+        .filter(|v| !v.eq_ignore_ascii_case("none"))
+        .and_then(style::parse_hex);
+    let mut bold = false;
+    let mut italic = false;
+    let mut underline = node
+        .attr("underline")
+        .map(|v| v != "NONE" && !v.is_empty())
+        .unwrap_or(false);
+    let mut strike = node
+        .attr("strikeout")
+        .map(|v| v != "NONE" && !v.is_empty())
+        .unwrap_or(false);
+    let mut sans = false;
+    for child in &node.children {
+        let part = tree.node(*child);
+        match part.name.as_str() {
+            "bold" => bold = true,
+            "italic" => italic = true,
+            "underline" => {
+                underline = part.attr_or("type", "BOTTOM") != "NONE";
+            }
+            "strikeout" => {
+                strike = part.attr_or("shape", "SOLID") != "NONE";
+            }
+            "fontRef" => {
+                let id = part.attr_u32("hangul").unwrap_or(0);
+                sans = fonts.get(&id).copied().unwrap_or(false);
+            }
+            _ => {}
+        }
+    }
+    CharStyle {
+        size: if size <= 0.0 { 10.0 } else { size },
+        bold,
+        italic,
+        underline,
+        strike,
+        color,
+        shade,
+        sans,
+        page_num: false,
+    }
+}
+
+fn read_para_pr(tree: &Tree, node: &xml::Node) -> ParaStyle {
+    let mut style = ParaStyle::default();
+    for child in &node.children {
+        let part = tree.node(*child);
+        match part.name.as_str() {
+            "align" => style.align = Align::from_hwpx(&part.attr_or("horizontal", "JUSTIFY")),
+            "margin" => {
+                for item in &part.children {
+                    let value = tree.node(*item);
+                    let number: f32 = value
+                        .attr("value")
+                        .and_then(|v| v.trim().parse::<f32>().ok())
+                        .unwrap_or(0.0);
+                    match value.name.as_str() {
+                        "intent" => style.indent = number,
+                        "left" => style.margin_left = number,
+                        "right" => style.margin_right = number,
+                        "prev" => style.space_before = number,
+                        "next" => style.space_after = number,
+                        _ => {}
+                    }
+                }
+            }
+            "lineSpacing" => {
+                let kind = part.attr_or("type", "PERCENT");
+                let value: f32 = part
+                    .attr("value")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .unwrap_or(160.0);
+                style.line_spacing = if kind == "PERCENT" {
+                    value.clamp(50.0, 400.0)
+                } else {
+                    // 고정값(HWPUNIT)은 글자 크기 기준 %로 어림합니다.
+                    (value / 200.0).clamp(80.0, 300.0)
+                };
+            }
+            _ => {}
+        }
+    }
+    style
+}
+
+fn read_border_fill(tree: &Tree, node: &xml::Node) -> CellStyle {
+    let mut style = CellStyle::default();
+    for child in &node.children {
+        let part = tree.node(*child);
+        let index = match part.name.as_str() {
+            "leftBorder" => 0,
+            "rightBorder" => 1,
+            "topBorder" => 2,
+            "bottomBorder" => 3,
+            "fillBrush" => {
+                for brush in &part.children {
+                    let item = tree.node(*brush);
+                    if item.name == "winBrush" {
+                        if let Some(face) = item.attr("faceColor").and_then(style::parse_hex) {
+                            style.fill = Some(face);
+                        }
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let kind = style::border_kind_from_hwpx(&part.attr_or("type", "NONE"));
+        let width = part.attr("width").map(style::parse_width_mm).unwrap_or(0.12);
+        let color = part.attr("color").and_then(style::parse_hex).unwrap_or(0);
+        style.borders[index] = Border { kind, width, color };
+    }
+    style
 }
 
 struct Context<'a> {
@@ -193,15 +384,23 @@ struct Context<'a> {
     styles: &'a Styles,
     images: Vec<Image>,
     by_id: HashMap<String, usize>,
+    page_done: bool,
 }
 
-fn collect_blocks(tree: &Tree, index: usize, context: &mut Context, out: &mut Vec<Block>, depth: usize) {
+fn collect_blocks(
+    tree: &Tree,
+    index: usize,
+    context: &mut Context,
+    out: &mut Vec<Block>,
+    depth: usize,
+    doc: &mut Doc,
+) {
     if depth > MAX_DEPTH {
         return;
     }
     let node = tree.node(index);
     match node.name.as_str() {
-        "p" => parse_paragraph(tree, index, context, out, depth),
+        "p" => parse_paragraph(tree, index, context, out, depth, doc),
         "tbl" => {
             if let Some(table) = parse_table(tree, index, context, depth) {
                 out.push(Block::Table(table));
@@ -214,25 +413,67 @@ fn collect_blocks(tree: &Tree, index: usize, context: &mut Context, out: &mut Ve
         }
         _ => {
             for child in &node.children {
-                collect_blocks(tree, *child, context, out, depth + 1);
+                collect_blocks(tree, *child, context, out, depth + 1, doc);
             }
         }
     }
 }
 
-fn parse_paragraph(tree: &Tree, index: usize, context: &mut Context, out: &mut Vec<Block>, depth: usize) {
+/// 구역 첫 문단의 `secPr` 에서 용지 설정을 읽습니다.
+fn read_section_pr(tree: &Tree, index: usize, doc: &mut Doc) {
+    let mut stack = vec![index];
+    let mut guard = 0;
+    while let Some(current) = stack.pop() {
+        guard += 1;
+        if guard > 5000 {
+            return;
+        }
+        let node = tree.node(current);
+        if node.name == "pagePr" {
+            let width = node.attr_u32("width").unwrap_or(59528);
+            let height = node.attr_u32("height").unwrap_or(84188);
+            // 실제 용지 방향은 폭·높이로 판단합니다(한글은 WIDELY 로 적어 두고도 세로인 경우가 있습니다).
+            let landscape = width > height;
+            let mut page = PageSetup { width, height, landscape, ..PageSetup::default() };
+            for child in &node.children {
+                let part = tree.node(*child);
+                if part.name == "margin" {
+                    page.left = part.attr_u32("left").unwrap_or(page.left);
+                    page.right = part.attr_u32("right").unwrap_or(page.right);
+                    page.top = part.attr_u32("top").unwrap_or(page.top);
+                    page.bottom = part.attr_u32("bottom").unwrap_or(page.bottom);
+                    page.header = part.attr_u32("header").unwrap_or(page.header);
+                    page.footer = part.attr_u32("footer").unwrap_or(page.footer);
+                    page.gutter = part.attr_u32("gutter").unwrap_or(page.gutter);
+                }
+            }
+            doc.page = page;
+            return;
+        }
+        for child in &node.children {
+            stack.push(*child);
+        }
+    }
+}
+
+fn parse_paragraph(
+    tree: &Tree,
+    index: usize,
+    context: &mut Context,
+    out: &mut Vec<Block>,
+    depth: usize,
+    doc: &mut Doc,
+) {
     if depth > MAX_DEPTH {
         return;
     }
     let node = tree.node(index);
     let para_id = node.attr_u32("paraPrIDRef").unwrap_or(0);
-    let align = context.styles.paras.get(&para_id).copied().unwrap_or(Align::Justify);
-    let mut para = Para::new(align, context.styles.default_size);
-    let mut size = context.styles.default_size;
-    let mut bold = false;
+    let mut para = Para::new(context.styles.para_style(para_id));
+    let mut style = context.styles.default_char.clone();
     let mut pending: Vec<Block> = Vec::new();
 
-    collect_inline(tree, index, context, &mut para, &mut size, &mut bold, &mut pending, depth);
+    collect_inline(tree, index, context, &mut para, &mut style, &mut pending, depth, doc);
 
     if !para.is_empty() {
         out.push(Block::P(para));
@@ -246,10 +487,10 @@ fn collect_inline(
     index: usize,
     context: &mut Context,
     para: &mut Para,
-    size: &mut f32,
-    bold: &mut bool,
+    style: &mut CharStyle,
     out: &mut Vec<Block>,
     depth: usize,
+    doc: &mut Doc,
 ) {
     if depth > MAX_DEPTH {
         return;
@@ -260,20 +501,18 @@ fn collect_inline(
         match item.name.as_str() {
             "run" => {
                 let char_id = item.attr_u32("charPrIDRef").unwrap_or(0);
-                if let Some((s, b)) = context.styles.chars.get(&char_id) {
-                    *size = *s;
-                    *bold = *b;
-                }
-                collect_inline(tree, *child, context, para, size, bold, out, depth + 1);
+                *style = context.styles.char_style(char_id);
+                collect_inline(tree, *child, context, para, style, out, depth + 1, doc);
             }
             "t" => {
                 let text = deep_text(tree, *child);
-                para.push_text(&text, *size, *bold);
+                if !text.is_empty() {
+                    para.push_text(&text, style);
+                }
             }
-            "lineBreak" => para.push_text("\n", *size, *bold),
-            "tab" => para.push_text("    ", *size, *bold),
-            "nbSpace" => para.push_text(" ", *size, *bold),
-            "fwSpace" => para.push_text(" ", *size, *bold),
+            "lineBreak" => para.push_text("\n", style),
+            "tab" => para.push_text("    ", style),
+            "nbSpace" | "fwSpace" => para.push_text(" ", style),
             "tbl" => {
                 if let Some(table) = parse_table(tree, *child, context, depth + 1) {
                     out.push(Block::Table(table));
@@ -284,21 +523,110 @@ fn collect_inline(
                     out.push(block);
                 }
             }
-            "linesegarray" | "secPr" | "ctrl" | "fieldBegin" | "fieldEnd" | "markpenBegin"
-            | "markpenEnd" | "title" | "shapeComment" | "parameterset" => {
-                // `ctrl` 안에 표·그림이 들어 있는 경우가 있어 한 겹 더 들어가 봅니다.
-                if item.name == "ctrl" {
-                    collect_inline(tree, *child, context, para, size, bold, out, depth + 1);
+            "drawText" => {
+                // 글상자 — 안의 문단을 틀 안에 담습니다.
+                let mut blocks = Vec::new();
+                for inner in &item.children {
+                    let part = tree.node(*inner);
+                    if part.name == "subList" {
+                        for inner_p in &part.children {
+                            let block = tree.node(*inner_p);
+                            if block.name == "p" {
+                                parse_paragraph(tree, *inner_p, context, &mut blocks, depth + 1, doc);
+                            }
+                        }
+                    }
+                }
+                if !blocks.is_empty() {
+                    out.push(Block::Frame { width: 0, height: 0, blocks });
                 }
             }
+            "secPr" => {
+                if !context.page_done {
+                    read_section_pr(tree, *child, doc);
+                    context.page_done = true;
+                }
+            }
+            "ctrl" => {
+                // 쪽 번호·머리말·꼬리말 같은 컨트롤
+                for inner in &item.children {
+                    let part = tree.node(*inner);
+                    match part.name.as_str() {
+                        "autoNum" => {
+                            if part.attr_or("numType", "") == "PAGE" {
+                                let mut number_style = style.clone();
+                                number_style.page_num = true;
+                                para.push_text("#", &number_style);
+                            }
+                        }
+                        "header" => {
+                            let blocks = read_list_blocks(tree, *inner, context, doc, depth + 1);
+                            if doc.header.is_empty() {
+                                doc.header = blocks;
+                            }
+                        }
+                        "footer" => {
+                            let blocks = read_list_blocks(tree, *inner, context, doc, depth + 1);
+                            if doc.footer.is_empty() {
+                                doc.footer = blocks;
+                            }
+                        }
+                        "pageNumCtrl" | "pageHiding" | "pageNum" => {
+                            doc.page_number = true;
+                        }
+                        "tbl" => {
+                            if let Some(table) = parse_table(tree, *inner, context, depth + 1) {
+                                out.push(Block::Table(table));
+                            }
+                        }
+                        "pic" => {
+                            if let Some(block) = parse_picture(tree, *inner, context) {
+                                out.push(block);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "linesegarray" | "fieldBegin" | "fieldEnd" | "markpenBegin" | "markpenEnd" | "title"
+            | "shapeComment" | "parameterset" | "equation" => {}
             _ => {
-                // container·rect 같은 그리기 개체 안의 그림도 찾습니다.
-                if has_descendant(tree, *child, "img") || has_descendant(tree, *child, "tbl") {
-                    collect_inline(tree, *child, context, para, size, bold, out, depth + 1);
+                // container·rect 같은 그리기 개체 안의 그림·글상자도 찾습니다.
+                if has_descendant(tree, *child, "img")
+                    || has_descendant(tree, *child, "tbl")
+                    || has_descendant(tree, *child, "drawText")
+                {
+                    collect_inline(tree, *child, context, para, style, out, depth + 1, doc);
                 }
             }
         }
     }
+}
+
+fn read_list_blocks(
+    tree: &Tree,
+    index: usize,
+    context: &mut Context,
+    doc: &mut Doc,
+    depth: usize,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    if depth > MAX_DEPTH {
+        return blocks;
+    }
+    let node = tree.node(index);
+    for child in &node.children {
+        let item = tree.node(*child);
+        if item.name == "subList" {
+            for inner in &item.children {
+                let part = tree.node(*inner);
+                if part.name == "p" {
+                    parse_paragraph(tree, *inner, context, &mut blocks, depth + 1, doc);
+                }
+            }
+        }
+    }
+    blocks
 }
 
 fn parse_table(tree: &Tree, index: usize, context: &mut Context, depth: usize) -> Option<Table> {
@@ -308,8 +636,19 @@ fn parse_table(tree: &Tree, index: usize, context: &mut Context, depth: usize) -
     let node = tree.node(index);
     let rows = node.attr_u32("rowCnt").unwrap_or(0).min(4096) as u16;
     let cols = node.attr_u32("colCnt").unwrap_or(0).min(4096) as u16;
-    let mut table = Table { rows, cols, cells: Vec::new() };
-    collect_cells(tree, index, context, &mut table, depth);
+    let spacing = node
+        .attr("cellSpacing")
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .unwrap_or(0.0);
+    let table_fill = node.attr_u32("borderFillIDRef").unwrap_or(0);
+    let mut table = Table {
+        rows,
+        cols,
+        cells: Vec::new(),
+        col_widths: Vec::new(),
+        cell_spacing: spacing,
+    };
+    collect_cells(tree, index, context, &mut table, depth, table_fill);
     if table.rows == 0 || table.cols == 0 {
         let max_row = table.cells.iter().map(|c| c.row).max().unwrap_or(0) + 1;
         let max_col = table.cells.iter().map(|c| c.col).max().unwrap_or(0) + 1;
@@ -319,10 +658,27 @@ fn parse_table(tree: &Tree, index: usize, context: &mut Context, depth: usize) -
     if table.cells.is_empty() {
         return None;
     }
+    let cols_n = table.cols.max(1) as usize;
+    let mut widths = vec![0u32; cols_n];
+    for cell in &table.cells {
+        let share = cell.width / cell.col_span.max(1) as u32;
+        let col = cell.col as usize;
+        if col < cols_n && share > widths[col] {
+            widths[col] = share;
+        }
+    }
+    table.col_widths = widths;
     Some(table)
 }
 
-fn collect_cells(tree: &Tree, index: usize, context: &mut Context, table: &mut Table, depth: usize) {
+fn collect_cells(
+    tree: &Tree,
+    index: usize,
+    context: &mut Context,
+    table: &mut Table,
+    depth: usize,
+    table_fill: u32,
+) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -335,6 +691,11 @@ fn collect_cells(tree: &Tree, index: usize, context: &mut Context, table: &mut T
             let mut row_span = 1u16;
             let mut col_span = 1u16;
             let mut width = 0u32;
+            let mut height = 0u32;
+            let mut padding = [0f32; 4];
+            let mut valign = VAlign::Top;
+            let fill_id = item.attr_u32("borderFillIDRef").unwrap_or(table_fill);
+            let header = item.attr_or("header", "0") != "0";
             for sub in &item.children {
                 let part = tree.node(*sub);
                 match part.name.as_str() {
@@ -348,12 +709,30 @@ fn collect_cells(tree: &Tree, index: usize, context: &mut Context, table: &mut T
                     }
                     "cellSz" => {
                         width = part.attr_u32("width").unwrap_or(0);
+                        height = part.attr_u32("height").unwrap_or(0);
+                    }
+                    "cellMargin" => {
+                        padding = [
+                            part.attr("left").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0),
+                            part.attr("right").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0),
+                            part.attr("top").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0),
+                            part.attr("bottom").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0),
+                        ];
+                    }
+                    "subList" => {
+                        valign = VAlign::from_hwpx(&part.attr_or("vertAlign", "TOP"));
                     }
                     _ => {}
                 }
             }
             let mut cell = Cell::new(row, col, row_span, col_span, width);
-            // 셀 안의 문단들
+            cell.height = height;
+            cell.header = header;
+            cell.style = context.styles.fill(fill_id);
+            cell.style.valign = valign;
+            if padding.iter().any(|v| *v > 0.0) {
+                cell.style.padding = padding;
+            }
             for sub in &item.children {
                 let part = tree.node(*sub);
                 match part.name.as_str() {
@@ -377,7 +756,7 @@ fn collect_cells(tree: &Tree, index: usize, context: &mut Context, table: &mut T
             }
             table.cells.push(cell);
         } else if item.name == "tr" || item.name == "tbl" {
-            collect_cells(tree, *child, context, table, depth + 1);
+            collect_cells(tree, *child, context, table, depth + 1, table_fill);
         }
     }
 }
@@ -391,12 +770,11 @@ fn parse_cell_paragraph(
 ) {
     let node = tree.node(index);
     let para_id = node.attr_u32("paraPrIDRef").unwrap_or(0);
-    let align = context.styles.paras.get(&para_id).copied().unwrap_or(Align::Justify);
-    let mut para = Para::new(align, context.styles.default_size);
-    let mut size = context.styles.default_size;
-    let mut bold = false;
+    let mut para = Para::new(context.styles.para_style(para_id));
+    let mut style = context.styles.default_char.clone();
     let mut pending: Vec<Block> = Vec::new();
-    collect_inline(tree, index, context, &mut para, &mut size, &mut bold, &mut pending, depth + 1);
+    let mut scratch = Doc::new("hwpx");
+    collect_inline(tree, index, context, &mut para, &mut style, &mut pending, depth + 1, &mut scratch);
     if !para.is_empty() {
         out.push(Block::P(para));
     }
@@ -441,9 +819,11 @@ fn parse_picture(tree: &Tree, index: usize, context: &mut Context) -> Option<Blo
     let index = if let Some(&existing) = context.by_id.get(&reference) {
         existing
     } else {
-        let href = context.manifest.get(&reference).cloned().unwrap_or_else(|| {
-            format!("BinData/{reference}")
-        });
+        let href = context
+            .manifest
+            .get(&reference)
+            .cloned()
+            .unwrap_or_else(|| format!("BinData/{reference}"));
         let bytes = context.zip.get(&href)?;
         let ext = href.rsplit('.').next().unwrap_or("").to_string();
         let image = decode_image(&reference, bytes, &ext).ok()?;
@@ -561,4 +941,3 @@ fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
     }
     (0, 0)
 }
-

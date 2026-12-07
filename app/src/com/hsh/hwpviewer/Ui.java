@@ -10,10 +10,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * HWP 뷰어의 색·치수·버튼 모양 — 한 곳에 모았습니다.
+ * HWP 뷰어의 색·치수·글꼴·버튼 모양 — 한 곳에 모았습니다.
  *
  * 종이에 인쇄한 한글 문서를 펼쳐 놓은 느낌: 따뜻한 미색 책상, 흰 종이, 먹빛 글자,
- * 강조색은 먹빛 초록 하나만 씁니다.
+ * 강조색은 먹빛 초록 하나만 씁니다. 명조(바탕)와 고딕(돋움)을 따로 그립니다.
  */
 public final class Ui {
     private Ui() {
@@ -40,11 +40,25 @@ public final class Ui {
 
     public static Typeface serif;
     public static Typeface serifBold;
+    public static Typeface serifItalic;
+    public static Typeface serifBoldItalic;
+    public static Typeface sans;
+    public static Typeface sansBold;
+    public static Typeface sansItalic;
+    public static Typeface sansBoldItalic;
     public static float density = 1f;
 
     public static void init(Context context) {
-        serif = Typeface.create("serif", Typeface.NORMAL);
-        serifBold = Typeface.create("serif", Typeface.BOLD);
+        if (serif == null) {
+            serif = Typeface.create("serif", Typeface.NORMAL);
+            serifBold = Typeface.create("serif", Typeface.BOLD);
+            serifItalic = Typeface.create("serif", Typeface.ITALIC);
+            serifBoldItalic = Typeface.create("serif", Typeface.BOLD_ITALIC);
+            sans = Typeface.create("sans-serif", Typeface.NORMAL);
+            sansBold = Typeface.create("sans-serif", Typeface.BOLD);
+            sansItalic = Typeface.create("sans-serif", Typeface.ITALIC);
+            sansBoldItalic = Typeface.create("sans-serif", Typeface.BOLD_ITALIC);
+        }
         density = context.getResources().getDisplayMetrics().density;
     }
 
@@ -92,13 +106,31 @@ public final class Ui {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         @Override
-        public float width(String text, float size, boolean bold) {
+        public float width(String text, float size, boolean bold, boolean italic, boolean gothic) {
             if (text == null || text.isEmpty()) {
                 return 0f;
             }
-            paint.setTextSize(size);
-            paint.setTypeface(bold ? serifBold : serif);
+            paint.setTextSize(Math.max(4f, size));
+            paint.setTypeface(PageFont.of(gothic, bold, italic));
             return paint.measureText(text);
+        }
+    }
+
+    /** 글꼴 고르기 — 그리는 쪽과 재는 쪽이 같은 규칙을 씁니다. */
+    public static final class PageFont {
+        private PageFont() {
+        }
+
+        public static Typeface of(boolean gothic, boolean bold, boolean italic) {
+            Typeface face = gothic ? sans : serif;
+            if (bold && italic) {
+                face = gothic ? sansBoldItalic : serifBoldItalic;
+            } else if (bold) {
+                face = gothic ? sansBold : serifBold;
+            } else if (italic) {
+                face = gothic ? sansItalic : serifItalic;
+            }
+            return face;
         }
     }
 }

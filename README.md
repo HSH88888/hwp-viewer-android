@@ -1,62 +1,78 @@
-# HWP 뷰어 v1.0.0
+# HWP 뷰어 · 에디터 v1.1.0
 
-안드로이드 **한글 문서 뷰어** `com.hsh.hwpviewer`.
-`.hwp`(HWP 5.0)와 `.hwpx`(HWPX)를 **인터넷 없이 기기 안에서** 열어, 종이처럼 펼쳐 읽습니다.
-문서를 읽어 구조로 바꾸는 일은 전부 **순수 Rust 코어**가 맡고, 안드로이드는 그리고 만지는 일만 합니다.
+안드로이드 **한글 문서 뷰어 + 에디터** `com.hsh.hwpviewer`.
+`.hwp`(HWP 5.0)와 `.hwpx`(HWPX)를 **인터넷 없이 기기 안에서** 열어 종이처럼 펼쳐 읽고,
+문단·표 칸의 글과 서식을 고쳐 **표준 `.hwpx` 로 다시 저장**합니다.
+문서를 읽고, 고치고, 저장하는 일은 전부 **순수 Rust 코어**가 맡고, 안드로이드는 그리고 만지는 일만 합니다.
 
 ```
  ┌──────────── Android (Java, Gradle 없이 aapt2 → javac → d8) ─────────────┐
- │ MainActivity   첫 화면 · 문서 열기(ACTION_OPEN_DOCUMENT) · 최근 문서      │
- │ ViewerActivity 검색 · 글자 크기 · 야간 모드 · 전체 복사 · PDF로 저장      │
- │ DocView        쪽들을 이어 그리는 화면 (종이·표·그림)                     │
- │ Layout         줄 나눔 · 쪽 나눔 (화면과 PDF 가 함께 쓰는 계산)           │
- │ PagePainter    쪽 하나를 그리는 코드 (화면·PDF 공용)                      │
+ │ MainActivity   첫 화면 · 문서 열기(ACTION_OPEN_DOCUMENT) · 새 문서 · 최근  │
+ │ ViewerActivity 읽기/편집 · 검색 · 글자 크기 · 야간 · PDF · HWPX 저장        │
+ │ DocView        쪽들을 이어 그리는 화면 (탭 → 문단·표 칸 고르기)             │
+ │ Layout         줄 나눔 · 쪽 나눔 · 표(열 폭·여백·세로 정렬) · 머리말/꼬리말  │
+ │ PagePainter    쪽 하나를 그리는 코드 (화면·PDF 공용, 서식 전부)             │
  └───────────────────────────┬─────────────────────────────────────────────┘
-                             │ JNI (JSON 하나 + 그림 바이트)
+                             │ JNI (JSON 하나 + 그림 바이트 + .hwpx 바이트)
  ┌───────────────────────────▼─────────────────────────────────────────────┐
  │ rust/hwp-jni   Java_com_hsh_hwpviewer_HwpCore_native*                    │
- │ rust/hwp-core  .hwp  : OLE2(CFB) → DocInfo/BodyText 레코드 → 문단·표·그림 │
- │                .hwpx : ZIP → section*.xml → 문단·표·그림                 │
- │                직접 구현: FAT/MiniFAT, ZIP 중앙디렉토리, XML, BMP 디코더  │
+ │ rust/hwp-core  .hwp  : OLE2(CFB) → DocInfo(글자·문단·테두리·글꼴) → 본문    │
+ │                .hwpx : ZIP → header.xml(모양표) + section*.xml            │
+ │                edit  : 문단/칸 글 고치기 · 서식 · 문단 넣기/지우기          │
+ │                write : 표준 .hwpx(ZIP + OWPML XML) 쓰기                    │
+ │                직접 구현: FAT/MiniFAT, ZIP 읽기·쓰기, XML, BMP, CRC32       │
  └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-## 되는 일
+## v1.1.0 에서 늘어난 것
 
-**열기** — 시스템 파일 선택기로 `.hwp` / `.hwpx` 를 고르거나, 파일 관리자에서 "HWP 뷰어로 열기".
-최근 문서 8개를 기억하고 목록에서 바로 다시 엽니다(읽기 권한을 붙잡아 두어 앱을 다시 열어도 됩니다).
-확장자가 아니라 **파일 앞머리**로 형식을 판단하므로 `.hwp` 로 저장된 HWPX 도 열립니다.
+**읽기 — 원본 서식을 그대로**
+- 용지 크기·상하좌우 여백(`pagePr`/`PAGE_DEF`), 가로/세로, 제본 여백
+- 문단: 정렬(양쪽·왼쪽·가운데·오른쪽), 들여쓰기·좌우 여백, 문단 위/아래 간격, **줄 간격(%)**
+- 글자: 크기(pt), **굵게·기울임·밑줄·취소선**, **글자 색(RGB)**, **음영 색**, 명조/고딕 계열
+- 표: **칸 배경색(음영)**, **테두리 종류·굵기·색(방향별)**, **칸 안쪽 여백**, **세로 정렬**,
+  병합(`colSpan`/`rowSpan`), **열 폭 비율**, 칸 사이 여백
+- **머리말·꼬리말**, **쪽 번호**(자동 번호), **글상자 안 글**, 내장 그림(원본 크기·위치)
 
-**읽기** — 흰 종이에 인쇄된 모양으로 문단을 흘려 그리고, 표는 **칸 병합(행·열)·셀 정렬**까지 살립니다.
-쪽을 넘는 긴 표는 **행 단위로 다음 쪽에 이어** 그립니다. 내장 그림(BMP·PNG·JPG)도 제자리에 나옵니다.
-문단 정렬(왼쪽·가운데·오른쪽·양쪽)과 글자 크기는 원본 값을 따릅니다.
+**편집 — Rust 가 문서를 고칩니다**
+- 문단 추가·수정·삭제, **표 칸 글자 직접 수정**
+- 글자 크기/굵게/기울임/밑줄/취소선/색/음영/글꼴 계열, 문단 정렬
+- 실행 취소(문서 스냅샷 40단계)
 
-**편의** — 글자 크기 `작게 / 보통 / 크게`, 야간(다크) 모드, 문서 안 말 찾기(강조 + `▲ ▼` 이동 + `6/23` 표시),
-문서 전체 글 복사, **`PDF로 저장`**(A4, 글자가 진짜 글자로 들어가 복사·검색 가능).
+**저장 — 표준 `.hwpx`**
+- `mimetype`(비압축 첫 항목) + `version.xml` + `settings.xml` + `META-INF/*` +
+  `Contents/content.hpf` + `Contents/header.xml`(글자·문단·테두리 모양표) +
+  `Contents/section0.xml` + `BinData/*`
+- 원본이 `.hwpx` 면 우리가 다시 쓰지 않는 항목(미리보기 등)은 그대로 옮깁니다.
+- 구형 `.hwp` 를 고쳐도 표준 `.hwpx` 로 저장하고, **새 빈 문서**(A4)도 만들 수 있습니다.
+
+**화면**
+- `[읽기 / 편집]` 전환, `[새 문서]`
+- 편집 모드에서 문단·표 칸을 **탭** → 글 고치기, 하단 서식 바
+  `[B] [I] [U] [색] [가-] [가+] [정렬] [+문단] [문단−] [실행취소]`
+- `[HWPX로 저장]`, `[PDF로 저장]`, `[검색]`, `[야간]`, 글자 크기 3단계
+- v1.0.0 에서 긴 표가 쪽을 넘길 때 맨 아랫줄 글자가 겹치던 문제를 고쳤습니다
+  (칸 높이 = 글 줄 높이 + 안쪽 여백, 그리고 칸 사각형 안으로 그리기를 자름).
 
 ## 형식별로 읽는 것
 
 | | `.hwp` (HWP 5.0) | `.hwpx` (HWPX) |
 |---|---|---|
 | 그릇 | OLE2 복합문서 (512/4096 섹터, FAT·MiniFAT·DIFAT) | ZIP (중앙 디렉토리, stored/deflate) |
-| 본문 | `BodyText/Section*` → deflate 해제 → 레코드 | `Contents/section*.xml` |
-| 문단 | `PARA_HEADER`·`PARA_TEXT`(UTF-16LE) | `<hp:p>` · `<hp:run>` · `<hp:t>` |
-| 제어문자 | 인라인/확장 컨트롤(아이디 2워드 + 8바이트) 건너뛰기, 탭은 공백 4칸 | `<hp:tab>` · `<hp:lineBreak>` |
-| 표 | `CTRL 'tbl '` → `TABLE` → `LIST_HEADER`(행·열·병합·폭) | `<hp:tbl>` → `<hp:tc>` + `cellAddr`·`cellSpan` |
-| 그림 | `SHAPE_COMPONENT_PICTURE` → `BinData/BIN%04d.*` (압축되면 해제) | `<hp:pic>` → `<hc:img binaryItemIDRef>` + `content.hpf` |
-| 글자 모양 | `DocInfo` 의 `CHAR_SHAPE`(크기)·`PARA_SHAPE`(정렬) | `header.xml` 의 `charPr`(height·bold)·`paraPr`(align) |
+| 본문 | `BodyText/Section*` → deflate → 레코드 | `Contents/section*.xml` |
+| 문단 | `PARA_HEADER`(모양 ID)·`PARA_TEXT`(UTF-16LE) | `<hp:p paraPrIDRef>` · `<hp:run charPrIDRef>` |
+| 글자 모양 | `CHAR_SHAPE` 72바이트(속성 비트·색·음영·글꼴 ID) | `<hh:charPr>`(height·bold·italic·underline·strikeout·textColor·shadeColor·fontRef) |
+| 문단 모양 | `PARA_SHAPE`(정렬·여백·들여쓰기·위아래·줄 간격) | `<hh:paraPr>`(align·margin·lineSpacing) |
+| 테두리/배경 | `BORDER_FILL`(방향별 종류·굵기·색 + 단색 채우기) | `<hh:borderFill>` + `<hc:winBrush faceColor>` |
+| 표 | `CTRL 'tbl '` → `TABLE` → `LIST_HEADER`(셀 주소·병합·폭·여백·테두리 ID·세로 정렬) | `<hp:tbl>` → `<hp:tc>`(cellAddr·cellSpan·cellSz·cellMargin·subList vertAlign) |
+| 그림 | `SHAPE_COMPONENT_PICTURE` → `BinData/BIN%04d.*` | `<hp:pic>` → `<hc:img binaryItemIDRef>` + `content.hpf` |
+| 머리말/꼬리말 | `CTRL 'head'/'foot'` → 문단 리스트 | `<hp:header>`/`<hp:footer>` → `subList` |
+| 글상자 | `CTRL 'gso '` 아래 문단 | `<hp:drawText>` → `subList` |
+| 쪽 번호 | `CTRL 'pgnp'` | `<hp:autoNum numType="PAGE">` |
+| 용지 | `PAGE_DEF`(40바이트) | `<hp:pagePr>` + `<hp:margin>` |
 
 HWPX 는 ZIP 안 XML 을, HWP 는 레코드 나무를 직접 따라갑니다. 두 형식 모두 **외부 라이브러리 없이**
-직접 쓴 파서이고, 압축 해제만 `flate2`(순수 Rust 백엔드)를 씁니다.
-
-## 경량
-
-| | 크기 |
-|---|---|
-| Rust 코어 `libhwpviewer.so` (arm64-v8a 단독) | **535 KB** |
-| APK 전체 | **333 KB** |
-
-`opt-level="z"`, `lto=true`, `codegen-units=1`, `strip="symbols"`, `android:extractNativeLibs="true"`.
+직접 쓴 파서이고, 압축만 `flate2`(순수 Rust 백엔드)를 씁니다.
 
 ## 폴더
 
@@ -65,13 +81,15 @@ app/src/com/hsh/hwpviewer/   Java 화면·모델 (AndroidX 없음)
   MainActivity · ViewerActivity · DocView · Layout · PagePainter
   Doc · Json · Search · Hit · HwpCore · PdfExport · Store · Ui
 app/res, app/AndroidManifest.xml, app/hwpviewer.keystore
-rust/hwp-core/               파서 (lib.rs · hwp.rs · hwpx.rs · cfb.rs · zip.rs · xml.rs · bmp.rs)
-rust/hwp-jni/                JNI 다리
-rust/hwp-core/tests/         실제 문서 시험 15개
-tools/jnitest/               JNI 경계 시험 (호스트 JVM + .so)
-tools/unittest/              JSON·구조·배치·검색 시험 (순수 Java)
+rust/hwp-core/src/           파서·편집·저장
+  lib.rs(구조·JSON) · hwp.rs · hwpx.rs · edit.rs · hwpx_write.rs
+  style.rs(색·선·글꼴) · zipwrite.rs(ZIP 쓰기) · cfb.rs · zip.rs · xml.rs · bmp.rs
+rust/hwp-jni/src/lib.rs      JNI 다리 (열기·그림·편집·실행취소·저장)
+rust/hwp-core/tests/         실제 문서 시험 24개
+tools/jnitest/               JNI 경계 시험 38개 (호스트 JVM + .so)
+tools/unittest/              JSON·구조·서식·배치·탭·검색 시험 71개 (순수 Java)
 tools/preview.py             미리보기 4컷 (진짜 코어 결과로 그림)
-tools/make_icon.py           런처 아이콘
+tools/pack_apk.py            APK 묶기 (resources.arsc 는 ZIP_STORED 유지)
 tools/verify_all.sh          위 시험을 한 번에
 samples/                     시험용 실제 문서 5개 (회칙·공고문·신청서)
 build.sh                     aapt2 → javac → d8 → pack → zipalign → apksigner
@@ -80,31 +98,43 @@ build.sh                     aapt2 → javac → d8 → pack → zipalign → ap
 ## 빌드·검증
 
 ```sh
-sh build.sh              # → dist/hwp-viewer-1.0.0.apk  (Rust + 앱 + 릴리스 서명)
+sh build.sh              # → dist/hwp-viewer-1.1.0.apk  (Rust + 앱 + 릴리스 서명)
 sh build.sh --no-rust    # 앱만 다시
-sh tools/verify_all.sh   # Rust 15 · JNI 18 · Java 38 · APK 확인
-python3 tools/preview.py # → downloads/hwp-viewer-1.0.0-preview.png
+sh tools/verify_all.sh   # Rust 32 · JNI 38 · Java 71 · APK 확인
+python3 tools/preview.py # → downloads/hwp-viewer-1.1.0-preview.png
 ```
 
-서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 1`, `versionName 1.0.0`, minSdk 30 / targetSdk 34.
+서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 2`, `versionName 1.1.0`,
+minSdk 30 / targetSdk 34, `arm64-v8a`.
+APK 는 `resources.arsc` 를 **비압축(ZIP_STORED)** 으로 넣고 `zipalign -f 4` 하므로 Android 11+ 에 설치됩니다.
+
+| | 크기 |
+|---|---|
+| Rust 코어 `libhwpviewer.so` (arm64-v8a) | **632 KB** |
+| APK 전체 | **405 KB** |
+| `classes.dex` | 94 KB |
 
 ## 시험이 확인하는 것
 
-- 실제 `회칙(2027)` 문서를 **hwp 와 hwpx 두 형식으로** 열어 본문이 95% 이상 같은지
-- 공고문(표 31개)에서 `5×6` 표의 칸 27개·병합 셀·머리글 글자
-- 신청서 `.hwp` 의 압축된 `BIN0001.bmp` → RGBA 변환, HWPX 내장 PNG
-- 제어문자 정리(확장 컨트롤 건너뛰기, 탭·줄바꿈), 문단 정렬·글자 크기
-- 손상·빈 파일·HTML·잘린 파일에서 **panic 없이** 한국어 안내
+- 회칙(2027)을 **hwp·hwpx 두 형식으로** 열어 본문이 95% 이상 같은지, 용지(A4)·여백·줄 간격
+- 글자 서식: 크기 여러 가지, 색, 굵게, 밑줄, 음영, 명조/고딕 구분
+- 표 서식: 칸 여백·테두리(방향별)·배경색·세로 정렬·병합·열 폭
+- 머리말/꼬리말 글과 쪽 번호 자리
+- 그림: 압축된 `BIN0001.bmp` → RGBA, HWPX 내장 PNG, BMP 인코더(저장용) 왕복
+- 제어문자 정리, 손상·빈 파일·HTML·잘린 파일에서 **panic 없이** 한국어 안내
 - 암호 문서 플래그 감지, 배포용 문서 안내
-- 지면 배치: 줄 나눔, 쪽 넘김, 표 행 나눔, 글자 크기 변경 시 쪽 수 변화
-- 검색: 위치·개수·이동 좌표
+- 지면 배치: 줄 나눔, 쪽 넘김, 표 행 나눔, 줄 간격이 쪽 수를 바꾸는지, 칸 높이가 글자를 담는지
+- 탭 위치: 문단·표 칸을 정확히 집는지, 그 길(`b1:c0,0`)로 글을 찾는지
+- **편집 → `.hwpx` 저장 → 다시 열기**: 고친 글·굵게·색·크기·정렬이 살아 있고 표·칸 수가 그대로인지
+- `.hwp` → `.hwpx` 변환 저장 후 본문 95% 유지, 새 빈 문서 왕복
 
 ## 알려진 한계
 
-- **편집은 하지 않습니다**(뷰어입니다). 글꼴·색·각주 모양·머리말/꼬리말은 원본 그대로 재현하지 않고,
-  읽기에 필요한 만큼만(문단·표·그림·정렬·크기) 살립니다.
 - 암호 문서와 배포용(보안) 문서는 열지 않고 안내만 합니다.
 - HWP 3.x 이하, HML, ODT 는 지원하지 않습니다.
+- 각주·미주·수식·차트·OLE 개체는 글자만 남기고 모양은 그리지 않습니다.
+- 저장할 때 **글상자는 안의 문단으로 펼쳐** 씁니다(글은 잃지 않지만 상자 모양은 사라집니다).
+- 여러 구역(섹션)이 있는 문서는 첫 구역의 용지 설정으로 한 파일에 모아 씁니다.
 - `.hwp` 그림은 문서 안 `BinData` 순서와 그림 개체의 아이디로 짝을 맞춥니다(그림이 아주 많은 문서에서
-  순서가 어긋날 수 있음).
-- 스캔한 문서처럼 그림 안에 글자가 있는 경우 OCR 은 하지 않습니다.
+  순서가 어긋날 수 있음). 스캔 문서의 글자는 OCR 하지 않습니다.
+- 편집은 글자·문단 서식까지입니다. 표를 새로 만들거나 칸을 합치고 나누는 일은 하지 않습니다.

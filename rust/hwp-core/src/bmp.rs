@@ -183,3 +183,45 @@ fn scale(value: u32, mask: u32) -> u8 {
     let raw = (value & mask) >> shift;
     ((raw as u64 * 255) / max as u64).min(255) as u8
 }
+
+/// RGBA(왼쪽 위부터) 를 24비트 BMP 로 묶습니다 — 저장(.hwpx)할 때 씁니다.
+///
+/// 32비트 BMP 는 프로그램마다 알파를 다루는 방식이 달라, 알파를 버리고 24비트로 씁니다.
+pub fn encode_rgba(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+    let w = width.min(20000);
+    let h = height.min(20000);
+    let stride = ((w * 3 + 3) / 4 * 4) as usize;
+    let size = stride * h as usize;
+    let mut out = Vec::with_capacity(54 + size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((54 + size) as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    // BMP 는 아래 줄부터, BGR 순서로 저장합니다.
+    let mut row = vec![0u8; stride];
+    for y in (0..h as usize).rev() {
+        row.iter_mut().for_each(|b| *b = 0);
+        for x in 0..w as usize {
+            let at = (y * w as usize + x) * 4;
+            if at + 3 >= pixels.len() {
+                continue;
+            }
+            row[x * 3] = pixels[at + 2];
+            row[x * 3 + 1] = pixels[at + 1];
+            row[x * 3 + 2] = pixels[at];
+        }
+        out.extend_from_slice(&row);
+    }
+    out
+}

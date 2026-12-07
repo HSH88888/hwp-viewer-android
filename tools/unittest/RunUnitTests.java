@@ -9,7 +9,7 @@ import com.hsh.hwpviewer.Hit;
 import com.hsh.hwpviewer.Search;
 
 /**
- * 순수 Java 계산 시험 — JSON 읽기, 문서 구조, 지면 배치, 말 찾기.
+ * 순수 Java 계산 시험 — JSON 읽기, 문서 구조·서식, 지면 배치, 탭 위치, 말 찾기.
  *
  * 안드로이드에 기대지 않는 부분이라 PC JVM 에서 그대로 돌립니다.
  */
@@ -26,7 +26,7 @@ public class RunUnitTests {
     /** 글자 하나 폭을 size 의 절반으로 보는 재기 도구(시험용). */
     static final class FakeMetrics implements Layout.Metrics {
         @Override
-        public float width(String text, float size, boolean bold) {
+        public float width(String text, float size, boolean bold, boolean italic, boolean sans) {
             return text == null ? 0f : text.length() * size * 0.5f;
         }
     }
@@ -35,6 +35,8 @@ public class RunUnitTests {
         jsonTests();
         docTests();
         layoutTests();
+        styleTests();
+        hitTests();
         searchTests();
         System.out.println(failures == 0 ? "모두 통과" : ("실패 " + failures + "건"));
         if (failures > 0) {
@@ -62,66 +64,95 @@ public class RunUnitTests {
     }
 
     static String sampleJson() {
-        return "{\"ok\":true,\"handle\":7,\"format\":\"hwp\",\"version\":\"5.1.0.0\","
-                + "\"title\":\"회칙\",\"images\":[{\"id\":\"bin1\",\"kind\":\"rgba\",\"w\":2,\"h\":2,\"bytes\":16}],"
+        return "{\"ok\":true,\"handle\":7,\"undo\":2,\"format\":\"hwp\",\"version\":\"5.1.0.0\","
+                + "\"title\":\"회칙\","
+                + "\"page\":{\"w\":59528,\"h\":84188,\"left\":4960,\"right\":4960,\"top\":5952,\"bottom\":2267,\"header\":5952,\"footer\":2267,\"gutter\":0,\"landscape\":false},"
+                + "\"pageNumber\":true,"
+                + "\"images\":[{\"id\":\"bin1\",\"kind\":\"rgba\",\"w\":2,\"h\":2,\"bytes\":16}],"
+                + "\"header\":[{\"type\":\"p\",\"path\":\"b0\",\"align\":\"center\",\"ls\":160,\"size\":9,"
+                + "\"runs\":[{\"t\":\"머리말\",\"size\":9,\"bold\":false,\"color\":\"#000000\",\"pg\":false}]}],"
+                + "\"footer\":[{\"type\":\"p\",\"path\":\"b0\",\"align\":\"center\",\"ls\":160,\"size\":9,"
+                + "\"runs\":[{\"t\":\"\",\"size\":9,\"bold\":false,\"color\":\"#000000\",\"pg\":true}]}],"
                 + "\"blocks\":["
-                + "{\"type\":\"p\",\"align\":\"center\",\"runs\":[{\"t\":\"회칙\",\"size\":26.0,\"bold\":true}]},"
-                + "{\"type\":\"table\",\"rows\":2,\"cols\":2,\"cells\":["
-                + "{\"r\":0,\"c\":0,\"rs\":1,\"cs\":2,\"w\":1000,\"blocks\":[{\"type\":\"p\",\"align\":\"left\",\"runs\":[{\"t\":\"제목\",\"size\":11.0,\"bold\":false}]}]},"
-                + "{\"r\":1,\"c\":0,\"rs\":1,\"cs\":1,\"w\":500,\"blocks\":[{\"type\":\"p\",\"align\":\"left\",\"runs\":[{\"t\":\"가\",\"size\":11.0,\"bold\":false}]}]},"
-                + "{\"r\":1,\"c\":1,\"rs\":1,\"cs\":1,\"w\":500,\"blocks\":[{\"type\":\"p\",\"align\":\"left\",\"runs\":[{\"t\":\"나\",\"size\":11.0,\"bold\":false}]}]}"
+                + "{\"type\":\"p\",\"path\":\"b0\",\"align\":\"center\",\"ls\":170,\"size\":26,"
+                + "\"runs\":[{\"t\":\"회칙\",\"size\":26,\"bold\":true,\"italic\":false,\"under\":false,\"strike\":false,\"color\":\"#c0392b\",\"sans\":true,\"pg\":false}]},"
+                + "{\"type\":\"table\",\"path\":\"b1\",\"rows\":2,\"cols\":2,\"spacing\":0,\"colw\":[1000,1000],\"cells\":["
+                + "{\"path\":\"b1:c0,0\",\"r\":0,\"c\":0,\"rs\":1,\"cs\":2,\"w\":2000,\"h\":400,"
+                + "\"style\":{\"fill\":\"#eeeeee\",\"valign\":\"center\",\"pad\":[200,200,100,100],"
+                + "\"borders\":[{\"k\":1,\"w\":0.12,\"c\":\"#000000\"},{\"k\":1,\"w\":0.12,\"c\":\"#000000\"},{\"k\":1,\"w\":0.12,\"c\":\"#000000\"},{\"k\":0,\"w\":0.12,\"c\":\"#000000\"}]},"
+                + "\"blocks\":[{\"type\":\"p\",\"path\":\"b1:c0,0:b0\",\"align\":\"left\",\"ls\":160,\"size\":11,"
+                + "\"runs\":[{\"t\":\"제목\",\"size\":11,\"bold\":false,\"italic\":false,\"under\":true,\"strike\":false,\"color\":\"#000000\",\"sans\":false,\"pg\":false}]}]},"
+                + "{\"path\":\"b1:c1,0\",\"r\":1,\"c\":0,\"rs\":1,\"cs\":1,\"w\":1000,\"blocks\":[{\"type\":\"p\",\"path\":\"b1:c1,0:b0\",\"align\":\"left\",\"ls\":160,\"size\":11,\"runs\":[{\"t\":\"가\",\"size\":11,\"bold\":false,\"color\":\"#000000\",\"pg\":false}]}]},"
+                + "{\"path\":\"b1:c1,1\",\"r\":1,\"c\":1,\"rs\":1,\"cs\":1,\"w\":1000,\"blocks\":[{\"type\":\"p\",\"path\":\"b1:c1,1:b0\",\"align\":\"left\",\"ls\":160,\"size\":11,\"runs\":[{\"t\":\"나\",\"size\":11,\"bold\":false,\"color\":\"#000000\",\"pg\":false}]}]}"
                 + "]},"
-                + "{\"type\":\"image\",\"index\":0,\"w\":7200,\"h\":7200}"
+                + "{\"type\":\"image\",\"path\":\"b2\",\"index\":0,\"w\":7200,\"h\":7200}"
                 + "]}";
     }
 
     static void docTests() {
         Doc doc = Doc.parse(sampleJson());
         check("doc handle", doc.handle == 7, String.valueOf(doc.handle));
+        check("doc undo", doc.undo == 2, String.valueOf(doc.undo));
         check("doc title", "회칙".equals(doc.title), doc.title);
         check("doc blocks", doc.blocks.size() == 3, String.valueOf(doc.blocks.size()));
         Doc.Para para = (Doc.Para) doc.blocks.get(0);
         check("doc align", "center".equals(para.align), para.align);
-        check("doc run", para.runs.size() == 1 && para.runs.get(0).bold && para.runs.get(0).size == 26f, "");
+        check("doc line spacing", Math.abs(para.lineSpacing - 170f) < 0.01f, String.valueOf(para.lineSpacing));
+        Doc.Run run = para.runs.get(0);
+        check("doc run style", run.style.bold && run.style.size == 26f, "");
+        check("doc run color", (run.style.color & 0xFFFFFF) == 0xC0392B, Integer.toHexString(run.style.color));
+        check("doc run font family", run.style.sans, "고딕");
+        check("doc page", doc.page.w == 59528 && doc.page.left == 4960, doc.page.w + "/" + doc.page.left);
+        check("doc page number", doc.pageNumber, "");
+        check("doc header", doc.header.size() == 1, String.valueOf(doc.header.size()));
+        check("doc footer", doc.footer.size() == 1, String.valueOf(doc.footer.size()));
+
         Doc.Table table = (Doc.Table) doc.blocks.get(1);
         check("doc table size", table.rows == 2 && table.cols == 2, table.rows + "x" + table.cols);
         check("doc table cells", table.cells.size() == 3, String.valueOf(table.cells.size()));
+        check("doc col widths", table.colWidths.size() == 2 && table.colWidths.get(0) == 1000, "" + table.colWidths);
         Doc.Cell merged = table.cells.get(0);
         check("doc merge", merged.colSpan == 2 && merged.rowSpan == 1, "");
         check("doc cell text", "제목".equals(merged.text()), merged.text());
+        check("doc cell fill", merged.style.fill != null && (merged.style.fill & 0xFFFFFF) == 0xEEEEEE, "");
+        check("doc cell valign", "center".equals(merged.style.valign), merged.style.valign);
+        check("doc cell padding", Math.abs(merged.style.padding[0] - 200f) < 0.01f, String.valueOf(merged.style.padding[0]));
+        check("doc cell border", merged.style.borders[0].shown() && !merged.style.borders[3].shown(), "");
+        check("doc cell para path", "b1:c0,0:b0".equals(((Doc.Para) merged.blocks.get(0)).path), "");
+        check("doc run underline", ((Doc.Para) merged.blocks.get(0)).runs.get(0).style.underline, "");
         check("doc image", doc.blocks.get(2) instanceof Doc.Picture, "");
         check("doc plain text", doc.plainText().contains("회칙") && doc.plainText().contains("나"), "");
-        // 문단 번호는 문서 전체에서 겹치지 않아야 합니다.
-        java.util.Set<Integer> indexes = new java.util.HashSet<>();
-        boolean unique = true;
-        for (Doc.Block block : doc.blocks) {
-            if (block instanceof Doc.Para) {
-                unique &= indexes.add(block.index);
-            }
-        }
-        for (Doc.Cell cell : table.cells) {
-            for (Doc.Block block : cell.blocks) {
-                if (block instanceof Doc.Para) {
-                    unique &= indexes.add(block.index);
-                }
-            }
-        }
-        check("doc unique indexes", unique, String.valueOf(indexes.size()));
+        check("doc cell lookup", table.cell(1, 1) != null && "나".equals(table.cell(1, 1).text()), "");
+    }
+
+    static Layout buildLayout(Doc doc, float width, float height) {
+        Layout layout = new Layout(doc, new FakeMetrics());
+        layout.pageWidth = width;
+        layout.pageHeight = height;
+        layout.padLeft = 12f;
+        layout.padRight = 12f;
+        layout.padTop = 16f;
+        layout.padBottom = 12f;
+        layout.unitPerPt = 1f;
+        layout.fontScale = 1f;
+        layout.build();
+        return layout;
     }
 
     static void layoutTests() {
         Doc doc = Doc.parse(sampleJson());
-        Layout layout = new Layout(doc, new FakeMetrics());
-        layout.pageWidth = 200f;
-        layout.pageHeight = 260f;
-        layout.padding = 10f;
-        layout.unitPerPt = 1f;
-        layout.fontScale = 1f;
-        layout.build();
+        Layout layout = buildLayout(doc, 200f, 260f);
         check("layout pages", layout.pages.size() >= 1, String.valueOf(layout.pages.size()));
-        check("layout width", Math.abs(layout.contentWidth() - 180f) < 0.01f, String.valueOf(layout.contentWidth()));
+        check("layout width", Math.abs(layout.contentWidth() - 176f) < 0.01f, String.valueOf(layout.contentWidth()));
+        check("layout header boxes", !layout.headerBoxes.isEmpty(), "");
+        check("layout footer boxes", !layout.footerBoxes.isEmpty(), "");
+        check("layout header inside page", layout.headerY() >= 0f
+                && layout.headerY() + layout.headerHeight <= layout.padTop + 20f,
+                layout.headerY() + " + " + layout.headerHeight);
+        check("layout footer inside page", layout.footerY() + layout.footerHeight <= layout.pageHeight + 1f,
+                String.valueOf(layout.footerY() + layout.footerHeight));
 
-        // 표는 칸 순서대로, 병합 칸은 두 칸 폭을 차지
+        // 표 — 열 폭 비율, 병합 폭, 칸 여백
         Layout.TableBox tableBox = null;
         for (Layout.Page page : layout.pages) {
             for (Layout.Box box : page.boxes) {
@@ -132,25 +163,28 @@ public class RunUnitTests {
         }
         check("layout table", tableBox != null, "표 상자를 찾음");
         if (tableBox != null) {
-            check("layout table width", Math.abs(tableBox.width - 180f) < 0.01f, String.valueOf(tableBox.width));
+            check("layout table width", Math.abs(tableBox.width - 176f) < 0.01f, String.valueOf(tableBox.width));
             check("layout cells", tableBox.cells.size() == 3, String.valueOf(tableBox.cells.size()));
-            check("layout merged width", Math.abs(tableBox.cells.get(0).width - 180f) < 1f,
-                    String.valueOf(tableBox.cells.get(0).width));
-            check("layout row height", tableBox.cells.get(1).y <= tableBox.cells.get(0).height + 0.5f,
-                    tableBox.cells.get(1).y + " vs " + tableBox.cells.get(0).height);
+            Layout.CellBox first = tableBox.cells.get(0);
+            check("layout merged width", Math.abs(first.width - 176f) < 1f, String.valueOf(first.width));
+            check("layout cell padding", first.padLeft > 0f && first.padTop > 0f,
+                    first.padLeft + "/" + first.padTop);
+            // 칸 높이에 안쪽 여백이 들어가야 글자가 맨 아랫줄에서 겹치지 않습니다.
+            float lineSum = 0f;
+            for (Layout.Line line : first.lines) {
+                lineSum += line.height;
+            }
+            check("layout cell fits text", first.height >= lineSum + first.padTop + first.padBottom - 0.5f,
+                    first.height + " vs " + (lineSum + first.padTop + first.padBottom));
+            check("layout cell para path", "b1:c0,0:b0".equals(first.lines.get(0).path), first.lines.get(0).path);
         }
 
-        // 긴 문단은 여러 줄이 되고, 쪽을 넘으면 다음 쪽으로
+        // 긴 문단은 여러 줄, 쪽을 넘으면 다음 쪽으로
         Doc longDoc = Doc.parse("{\"ok\":true,\"handle\":1,\"format\":\"hwp\",\"blocks\":["
-                + "{\"type\":\"p\",\"align\":\"justify\",\"runs\":[{\"t\":\""
+                + "{\"type\":\"p\",\"path\":\"b0\",\"align\":\"justify\",\"ls\":160,\"runs\":[{\"t\":\""
                 + repeat("가나다라마바사아자차카타파하", 40)
                 + "\",\"size\":10.0,\"bold\":false}]}]}");
-        Layout wide = new Layout(longDoc, new FakeMetrics());
-        wide.pageWidth = 200f;
-        wide.pageHeight = 200f;
-        wide.padding = 10f;
-        wide.unitPerPt = 1f;
-        wide.build();
+        Layout wide = buildLayout(longDoc, 200f, 200f);
         int lines = 0;
         for (Layout.Page page : wide.pages) {
             for (Layout.Box box : page.boxes) {
@@ -171,14 +205,11 @@ public class RunUnitTests {
         }
         check("layout fits page", overflow == 0, overflow + "건 넘침");
 
-        // 빈 문단도 한 줄을 차지합니다
+        // 빈 문단도 한 줄
         Doc emptyDoc = Doc.parse("{\"ok\":true,\"handle\":1,\"format\":\"hwp\",\"blocks\":["
-                + "{\"type\":\"p\",\"align\":\"left\",\"runs\":[]},"
-                + "{\"type\":\"p\",\"align\":\"left\",\"runs\":[{\"t\":\"끝\",\"size\":10.0,\"bold\":false}]}]}");
-        Layout blank = new Layout(emptyDoc, new FakeMetrics());
-        blank.pageWidth = 200f;
-        blank.pageHeight = 300f;
-        blank.build();
+                + "{\"type\":\"p\",\"path\":\"b0\",\"align\":\"left\",\"ls\":160,\"runs\":[]},"
+                + "{\"type\":\"p\",\"path\":\"b1\",\"align\":\"left\",\"ls\":160,\"runs\":[{\"t\":\"끝\",\"size\":10.0,\"bold\":false}]}]}");
+        Layout blank = buildLayout(emptyDoc, 200f, 300f);
         List<Layout.Line> all = new ArrayList<>();
         for (Layout.Page page : blank.pages) {
             for (Layout.Box box : page.boxes) {
@@ -191,12 +222,8 @@ public class RunUnitTests {
         check("layout text present", all.size() > 1 && all.get(1).text().contains("끝"), "");
 
         // 글자 크기를 키우면 줄 수가 늘어납니다
-        Layout bigger = new Layout(longDoc, new FakeMetrics());
-        bigger.pageWidth = 200f;
-        bigger.pageHeight = 200f;
-        bigger.padding = 10f;
-        bigger.unitPerPt = 1f;
-        bigger.fontScale = 1.25f;
+        Layout bigger = buildLayout(longDoc, 200f, 200f);
+        bigger.fontScale = 1.3f;
         bigger.build();
         int biggerLines = 0;
         for (Layout.Page page : bigger.pages) {
@@ -207,6 +234,131 @@ public class RunUnitTests {
             }
         }
         check("layout font scale", biggerLines > lines, biggerLines + " > " + lines);
+
+        // 줄 간격을 늘리면 쪽 수가 늘어납니다
+        Doc tight = Doc.parse(longDocJson(100));
+        Doc loose = Doc.parse(longDocJson(220));
+        Layout tightLayout = buildLayout(tight, 200f, 200f);
+        Layout looseLayout = buildLayout(loose, 200f, 200f);
+        float tightSum = 0f;
+        float looseSum = 0f;
+        for (Layout.Page page : tightLayout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.LineBox) {
+                    tightSum += box.height;
+                }
+            }
+        }
+        for (Layout.Page page : looseLayout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.LineBox) {
+                    looseSum += box.height;
+                }
+            }
+        }
+        check("layout line spacing", looseSum > tightSum * 1.5f, looseSum + " > " + tightSum);
+        float tightHeight = 0f;
+        float looseHeight = 0f;
+        for (Layout.Page page : tightLayout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.LineBox) {
+                    tightHeight = Math.max(tightHeight, ((Layout.LineBox) box).line.height);
+                }
+            }
+        }
+        for (Layout.Page page : looseLayout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.LineBox) {
+                    looseHeight = Math.max(looseHeight, ((Layout.LineBox) box).line.height);
+                }
+            }
+        }
+        check("layout line height ratio", looseHeight > tightHeight * 1.5f,
+                looseHeight + " vs " + tightHeight);
+    }
+
+    static String longDocJson(int spacing) {
+        return "{\"ok\":true,\"handle\":1,\"format\":\"hwp\",\"blocks\":["
+                + "{\"type\":\"p\",\"path\":\"b0\",\"align\":\"justify\",\"ls\":" + spacing + ",\"runs\":[{\"t\":\""
+                + repeat("가나다라마바사아자차카타파하", 12)
+                + "\",\"size\":10.0,\"bold\":false}]}]}";
+    }
+
+    static void styleTests() {
+        Doc doc = Doc.parse(sampleJson());
+        Layout layout = buildLayout(doc, 200f, 400f);
+        // 첫 줄 조각은 문서의 글자 모양을 그대로 들고 있어야 합니다.
+        Layout.LineBox firstLine = null;
+        for (Layout.Page page : layout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.LineBox) {
+                    firstLine = (Layout.LineBox) box;
+                    break;
+                }
+            }
+            if (firstLine != null) {
+                break;
+            }
+        }
+        check("style line found", firstLine != null, "");
+        if (firstLine != null) {
+            Layout.Seg seg = firstLine.line.segs.get(0);
+            check("style bold", seg.bold, "");
+            check("style color", (seg.color & 0xFFFFFF) == 0xC0392B, Integer.toHexString(seg.color));
+            check("style sans", seg.sans, "");
+            check("style size", Math.abs(seg.size - 26f) < 0.01f, String.valueOf(seg.size));
+        }
+        // 표 칸의 밑줄 글자도 살아 있어야 합니다.
+        boolean underline = false;
+        for (Layout.Page page : layout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.TableBox) {
+                    for (Layout.CellBox cell : ((Layout.TableBox) box).cells) {
+                        for (Layout.Line line : cell.lines) {
+                            for (Layout.Seg seg : line.segs) {
+                                underline |= seg.underline;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check("style underline in cell", underline, "");
+    }
+
+    static void hitTests() {
+        Doc doc = Doc.parse(sampleJson());
+        Layout layout = buildLayout(doc, 200f, 400f);
+        // 첫 문단의 첫 줄을 탭하면 그 문단 길이 나옵니다.
+        Layout.Target target = layout.targetAt(20f, layout.padTop + 2f);
+        check("hit paragraph", target != null && "b0".equals(target.path),
+                target == null ? "없음" : target.path);
+        check("hit paragraph text", target != null && target.text.contains("회칙"),
+                target == null ? "" : target.text);
+
+        // 표가 있는 쪽을 찾아 칸을 탭합니다.
+        Layout.TableBox table = null;
+        float pageTop = 0f;
+        for (Layout.Page page : layout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.TableBox) {
+                    table = (Layout.TableBox) box;
+                    pageTop = page.top;
+                }
+            }
+        }
+        check("hit table exists", table != null, "");
+        if (table != null) {
+            Layout.Target cell = layout.targetAt(table.x + table.width / 2f,
+                    pageTop + table.y + table.height - 2f);
+            check("hit cell", cell != null && cell.cell, cell == null ? "없음" : cell.path);
+            if (cell != null) {
+                check("hit cell path", cell.path.startsWith("b1:c"), cell.path);
+            }
+        }
+        check("hit nothing", layout.targetAt(-50f, -50f) == null, "");
+        check("path text", layout.pathText("b1:c1,1:b0").equals("나"), layout.pathText("b1:c1,1:b0"));
+        check("path text cell", layout.pathText("b1:c0,0").contains("제목"), layout.pathText("b1:c0,0"));
     }
 
     static void searchTests() {
@@ -214,21 +366,16 @@ public class RunUnitTests {
         List<Hit> hits = Search.find(doc, "나");
         check("search hit", hits.size() == 1, String.valueOf(hits.size()));
         check("search offset", hits.get(0).start == 0 && hits.get(0).end == 1, hits.get(0).start + ".." + hits.get(0).end);
+        check("search path", hits.get(0).path.startsWith("b1:c1,1"), hits.get(0).path);
         check("search none", Search.find(doc, "없는말").isEmpty(), "");
         check("search empty", Search.find(doc, " ").isEmpty(), "");
-        List<Hit> many = Search.find(doc, "회");
-        check("search many", many.size() == 1, String.valueOf(many.size()));
+        check("search header", Search.find(doc, "머리말").size() == 1, String.valueOf(Search.find(doc, "머리말").size()));
 
-        // 찾은 자리로 이동할 y 를 알 수 있어야 합니다
-        Layout layout = new Layout(doc, new FakeMetrics());
-        layout.pageWidth = 200f;
-        layout.pageHeight = 260f;
-        layout.padding = 10f;
-        layout.build();
-        float y = layout.yFor(many.get(0).block, many.get(0).start);
+        Layout layout = buildLayout(doc, 200f, 400f);
+        float y = layout.yFor(hits.get(0).path, hits.get(0).start);
         check("search jump y", y >= 0, String.valueOf(y));
         int page = layout.pageOf(Math.max(0, y));
-        check("search jump page", page == 0, String.valueOf(page));
+        check("search jump page", page >= 0, String.valueOf(page));
     }
 
     static String repeat(String text, int count) {

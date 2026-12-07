@@ -99,10 +99,56 @@ public class HwpCoreTest {
         String again = open(dir + "/rules.hwp");
         check("reopen", again.contains("제8조(회비 및 입회비)"), "다시 열기");
 
+        editTests();
+
         System.out.println(failures == 0 ? "모두 통과" : ("실패 " + failures + "건"));
         if (failures > 0) {
             System.exit(1);
         }
+    }
+
+    /** 편집 → 실행 취소 → 저장 → 다시 열기 (앱이 실제로 쓰는 길). */
+    static void editTests() throws Exception {
+        String made = HwpCore.nativeNew();
+        check("new document", made.contains("\"ok\":true") && made.contains("\"blocks\":["), first(made, 80));
+        int handle = handleOf(made);
+        check("new handle", handle > 0, "handle=" + handle);
+        check("new document is hwpx", made.contains("\"format\":\"hwpx\""), "");
+
+        String typed = HwpCore.nativeSetText(handle, "b0", "새로 쓴 글");
+        check("set text", typed.contains("새로 쓴 글"), first(typed, 80));
+
+        String bold = HwpCore.nativeFormat(handle, "b0", "bold", "1");
+        check("format bold", bold.contains("\"bold\":true"), "");
+        String color = HwpCore.nativeFormat(handle, "b0", "color", "#c0392b");
+        check("format color", color.contains("\"color\":\"#c0392b\""), "");
+        String size = HwpCore.nativeFormat(handle, "b0", "size", "18");
+        check("format size", size.contains("\"size\":18"), "");
+        String align = HwpCore.nativeFormat(handle, "b0", "align", "center");
+        check("format align", align.contains("\"align\":\"center\""), "");
+
+        String added = HwpCore.nativeAddParagraph(handle, "b0");
+        check("add paragraph", count(added, "\"type\":\"p\"") == 2, "문단 " + count(added, "\"type\":\"p\"") + "개");
+
+        String undone = HwpCore.nativeUndo(handle);
+        check("undo", undone.contains("\"ok\":true") && count(undone, "\"type\":\"p\"") == 1,
+                "문단 " + count(undone, "\"type\":\"p\"") + "개");
+
+        String bad = HwpCore.nativeSetText(handle, "b9:c9,9", "없는 곳");
+        check("edit missing path", bad.contains("\"ok\":false"), first(bad, 80));
+
+        byte[] saved = HwpCore.nativeSave(handle);
+        check("save bytes", saved != null && saved.length > 600, saved == null ? "null" : saved.length + " bytes");
+        String error = HwpCore.nativeSaveError(handle);
+        check("save without error", error != null && error.isEmpty(), String.valueOf(error));
+
+        String reopened = HwpCore.nativeOpen(saved);
+        check("reopen saved", reopened.contains("\"ok\":true") && reopened.contains("새로 쓴 글"), first(reopened, 80));
+        check("reopen keeps bold", reopened.contains("\"bold\":true"), "");
+        check("reopen keeps color", reopened.contains("#c0392b"), "");
+
+        HwpCore.nativeClose(handle);
+        check("undo after close", HwpCore.nativeUndo(handle).contains("\"ok\":false"), "닫은 문서는 오류");
     }
 
     static String first(String text, int limit) {

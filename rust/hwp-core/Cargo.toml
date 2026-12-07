@@ -1,8 +1,8 @@
 [package]
 name = "hwp-core"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "순수 Rust HWP 5.0 · HWPX 파서 — 문단·표·내장 그림을 구조로 뽑는다"
+description = "순수 Rust HWP 5.0 · HWPX 파서·편집·저장 — 서식·표·그림·머리말, .hwpx 쓰기"
 license = "MIT"
 
 [lib]

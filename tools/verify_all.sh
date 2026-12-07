@@ -32,7 +32,7 @@ echo "==> 3/4 Java 계산 시험 (JSON · 구조 · 배치 · 검색)"
 "$JDK/java" -cp build/unittest RunUnitTests
 
 echo "==> 4/4 APK 확인"
-APK=dist/hwp-viewer-1.0.0.apk
+APK=dist/hwp-viewer-1.1.0.apk
 if [ -f "$APK" ]; then
     SZ=$(wc -c < "$APK")
     echo "    $APK : ${SZ} bytes ($(awk "BEGIN{printf \"%.1f\", $SZ/1024}") KB)"
@@ -44,9 +44,12 @@ apk = zipfile.ZipFile(sys.argv[1])
 names = apk.namelist()
 print("    classes.dex:", "classes.dex" in names)
 print("    native lib:", [n for n in names if n.endswith(".so")])
-print("    resources.arsc:", "resources.arsc" in names)
+stored = [i.filename for i in apk.infolist() if i.compress_type == zipfile.ZIP_STORED]
+print("    resources.arsc:", "resources.arsc" in names, "· 비압축" if "resources.arsc" in stored else "· 압축됨(경고)")
 print("    dex bytes:", apk.getinfo("classes.dex").file_size if "classes.dex" in names else 0)
 PY
+    "$BT/zipalign" -c -v 4 "$APK" | grep -E "resources.arsc|Verification" | sed 's/^/    /'
+    if "$BT/apksigner" verify "$APK"; then echo "    apksigner verify: OK"; fi
 else
     echo "    (APK 가 아직 없습니다 — sh build.sh 먼저)"
 fi

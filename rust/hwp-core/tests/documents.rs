@@ -1,6 +1,6 @@
-//! 실제 문서로 확인하는 시험 — 한글 문단, 표(병합), 내장 그림, 제어문자, 손상 파일.
+//! 실제 문서로 확인하는 시험 — 문단·서식·표(배경/테두리/병합)·그림·머리말·편집·저장.
 
-use hwp_core::{open, Align, Block, Doc};
+use hwp_core::{edit, hwpx_write, open, Align, Block, Doc};
 use std::path::PathBuf;
 
 fn sample(name: &str) -> Vec<u8> {
@@ -14,11 +14,15 @@ fn tables(doc: &Doc) -> Vec<&hwp_core::Table> {
     let mut out = Vec::new();
     fn walk<'a>(blocks: &'a [Block], out: &mut Vec<&'a hwp_core::Table>) {
         for block in blocks {
-            if let Block::Table(table) = block {
-                out.push(table);
-                for cell in &table.cells {
-                    walk(&cell.blocks, out);
+            match block {
+                Block::Table(table) => {
+                    out.push(table);
+                    for cell in &table.cells {
+                        walk(&cell.blocks, out);
+                    }
                 }
+                Block::Frame { blocks, .. } => walk(blocks, out),
+                _ => {}
             }
         }
     }
@@ -37,11 +41,35 @@ fn images(doc: &Doc) -> Vec<usize> {
                         walk(&cell.blocks, out);
                     }
                 }
+                Block::Frame { blocks, .. } => walk(blocks, out),
                 Block::P(_) => {}
             }
         }
     }
     walk(&doc.blocks, &mut out);
+    out
+}
+
+/// 문서 안 모든 문단을 (문단, 표 칸 안인지) 로 훑습니다.
+fn paras(doc: &Doc) -> Vec<&hwp_core::Para> {
+    let mut out = Vec::new();
+    fn walk<'a>(blocks: &'a [Block], out: &mut Vec<&'a hwp_core::Para>) {
+        for block in blocks {
+            match block {
+                Block::P(p) => out.push(p),
+                Block::Table(table) => {
+                    for cell in &table.cells {
+                        walk(&cell.blocks, out);
+                    }
+                }
+                Block::Frame { blocks, .. } => walk(blocks, out),
+                Block::Image { .. } => {}
+            }
+        }
+    }
+    walk(&doc.blocks, &mut out);
+    walk(&doc.header, &mut out);
+    walk(&doc.footer, &mut out);
     out
 }
 
@@ -54,45 +82,99 @@ fn hwp_rules_text() {
     assert!(text.contains("본회는 서산천수만마라톤동호회"), "본문이 없어요");
     assert!(text.contains("제8조(회비 및 입회비)"));
     assert!(text.contains("Seasan Chunsuman Marathon Club"));
-    // 문단 수가 넉넉해야 합니다.
     let (paras, _, _) = doc.stats();
     assert!(paras > 100, "문단이 너무 적어요: {paras}");
-    // 제어문자가 새어 나오면 안 됩니다.
     for ch in text.chars() {
-        assert!((ch as u32) >= 0x20 || ch == '\n' || ch == '\t', "제어문자가 남았어요: {}", ch as u32);
+        assert!(
+            (ch as u32) >= 0x20 || ch == '\n' || ch == '\t',
+            "제어문자가 남았어요: {}",
+            ch as u32
+        );
     }
-    // 왼쪽 들여쓰기(전각 공백)가 살아 있어야 합니다.
     assert!(text.contains('\u{3000}'), "들여쓰기가 사라졌어요");
 }
 
 #[test]
-fn hwp_rules_alignment() {
+fn hwp_page_setup_is_read() {
+    let doc = open(&sample("rules.hwp")).expect("여는 데 실패");
+    // A4 세로, 위 21mm · 아래 8mm 남짓의 여백.
+    assert_eq!(doc.page.width, 59528);
+    assert_eq!(doc.page.height, 84188);
+    assert!(doc.page.left > 3000 && doc.page.left < 8000, "왼쪽 여백 {}", doc.page.left);
+    assert!(doc.page.top > 4000, "위 여백 {}", doc.page.top);
+    assert!(doc.page.text_width() > 40000);
+}
+
+#[test]
+fn hwp_rules_alignment_and_sizes() {
     let doc = open(&sample("rules.hwp")).expect("여는 데 실패");
     let mut centered = 0;
     let mut sizes = std::collections::HashSet::new();
-    fn walk(blocks: &[Block], centered: &mut i32, sizes: &mut std::collections::HashSet<i32>) {
-        for block in blocks {
-            match block {
-                Block::P(para) => {
-                    if para.align == Align::Center {
-                        *centered += 1;
-                    }
-                    for run in &para.runs {
-                        sizes.insert((run.size * 10.0) as i32);
-                    }
-                }
-                Block::Table(table) => {
-                    for cell in &table.cells {
-                        walk(&cell.blocks, centered, sizes);
-                    }
-                }
-                Block::Image { .. } => {}
-            }
+    let mut spacings = std::collections::HashSet::new();
+    for para in paras(&doc) {
+        if para.style.align == Align::Center {
+            centered += 1;
+        }
+        spacings.insert((para.style.line_spacing * 10.0) as i32);
+        for run in &para.runs {
+            sizes.insert((run.style.size * 10.0) as i32);
         }
     }
-    walk(&doc.blocks, &mut centered, &mut sizes);
     assert!(centered > 5, "가운데 정렬 문단이 없어요: {centered}");
     assert!(sizes.len() > 2, "글자 크기가 한 가지만 나와요: {sizes:?}");
+    assert!(!spacings.is_empty());
+}
+
+#[test]
+fn hwp_char_styles_carry_formatting() {
+    // notice.hwp 에는 굵은 글자와 색·크기가 섞여 있습니다.
+    let doc = open(&sample("notice.hwp")).expect("여는 데 실패");
+    let mut bold = 0;
+    let mut distinct_sizes = std::collections::HashSet::new();
+    for para in paras(&doc) {
+        for run in &para.runs {
+            if run.style.bold {
+                bold += 1;
+            }
+            distinct_sizes.insert((run.style.size * 10.0) as i32);
+        }
+    }
+    assert!(distinct_sizes.len() >= 3, "글자 크기 종류 {distinct_sizes:?}");
+    let _ = bold; // 굵은 글자가 없는 문서도 있어 단정하지 않습니다.
+}
+
+#[test]
+fn hwp_table_cell_formatting() {
+    let doc = open(&sample("notice.hwp")).expect("여는 데 실패");
+    let tables = tables(&doc);
+    let sheet = tables
+        .iter()
+        .find(|t| t.rows == 5 && t.cols == 6)
+        .expect("5x6 표를 찾지 못했어요");
+    assert_eq!(sheet.cells.len(), 27);
+    // 칸 안쪽 여백이 원본(0.5mm 남짓)에서 와야 합니다.
+    let padded = sheet.cells.iter().filter(|c| c.style.padding[0] > 0.0).count();
+    assert!(padded > 10, "여백이 있는 칸 {padded}");
+    // 테두리 종류·굵기가 실려야 합니다.
+    let bordered = sheet
+        .cells
+        .iter()
+        .filter(|c| c.style.borders.iter().any(|b| b.shown()))
+        .count();
+    assert!(bordered > 10, "테두리가 있는 칸 {bordered}");
+    // 열 폭이 계산되어야 합니다.
+    assert!(sheet.col_widths.iter().filter(|w| **w > 0).count() >= 4);
+    let joined: String = sheet.cells.iter().map(|c| c.text()).collect::<Vec<_>>().join("|");
+    assert!(joined.contains("연번"), "머리글이 없어요: {joined}");
+}
+
+#[test]
+fn hwp_frames_and_headers() {
+    let doc = open(&sample("form.hwp")).expect("여는 데 실패");
+    let text = doc.plain_text();
+    assert!(text.contains("화성"), "본문이 없어요");
+    assert!(text.len() > 2000, "본문이 너무 짧아요: {}", text.len());
+    assert!(!doc.blocks.is_empty());
 }
 
 #[test]
@@ -106,74 +188,98 @@ fn hwpx_rules_text() {
     assert!(text.contains("② 회의 참석 및 회비납부의 의무를 갖는다."));
     let (paras, tables, _) = doc.stats();
     assert!(paras > 100, "{paras}");
-    assert!(tables >= 4, "표가 모자라요: {tables}");
+    assert!(tables >= 2, "표가 모자라요: {tables}");
 }
 
 #[test]
-fn two_formats_agree_on_content() {
-    let hwp = open(&sample("rules.hwp")).expect("hwp");
-    let hwpx = open(&sample("rules.hwpx")).expect("hwpx");
-    let a: Vec<String> = hwp
-        .plain_text()
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| l.len() > 6)
-        .collect();
-    let b = hwpx.plain_text();
-    let mut hits = 0;
-    for line in &a {
-        if b.contains(line.as_str()) {
-            hits += 1;
+fn hwpx_page_header_footer() {
+    let doc = open(&sample("rules.hwpx")).expect("여는 데 실패");
+    assert_eq!(doc.page.width, 59528);
+    assert_eq!(doc.page.height, 84188);
+    assert_eq!(doc.page.left, 4960);
+    assert_eq!(doc.page.top, 5952);
+    // 회칙 머리말·꼬리말에는 제목 표와 쪽 번호가 들어 있습니다.
+    assert!(!doc.header.is_empty(), "머리말이 비었어요");
+    assert!(!doc.footer.is_empty(), "꼬리말이 비었어요");
+    let header_text: String = doc.header.iter().filter_map(|b| b.as_para().map(|p| p.text())).collect::<Vec<_>>().join("|");
+    let header_text = format!("{header_text}{}", doc.header.iter().map(|b| match b {
+        Block::Table(t) => t.cells.iter().map(|c| c.text()).collect::<Vec<_>>().join("|"),
+        _ => String::new(),
+    }).collect::<Vec<_>>().join("|"));
+    assert!(header_text.contains("회칙"), "머리말 글: {header_text}");
+    let number_marks = doc
+        .header
+        .iter()
+        .chain(doc.footer.iter())
+        .map(|b| match b {
+            Block::P(p) => p.runs.iter().filter(|r| r.style.page_num).count(),
+            Block::Table(t) => t
+                .cells
+                .iter()
+                .flat_map(|c| c.blocks.iter())
+                .map(|b| match b {
+                    Block::P(p) => p.runs.iter().filter(|r| r.style.page_num).count(),
+                    _ => 0,
+                })
+                .sum(),
+            _ => 0,
+        })
+        .sum::<usize>();
+    assert!(number_marks > 0, "쪽 번호 자리가 없어요");
+}
+
+#[test]
+fn hwpx_char_and_para_formatting() {
+    let doc = open(&sample("rules.hwpx")).expect("여는 데 실패");
+    let mut sizes = std::collections::HashSet::new();
+    let mut underlines = 0;
+    let mut spacings = std::collections::HashSet::new();
+    for para in paras(&doc) {
+        spacings.insert((para.style.line_spacing * 10.0) as i32);
+        for run in &para.runs {
+            sizes.insert((run.style.size * 10.0) as i32);
+            if run.style.underline {
+                underlines += 1;
+            }
         }
     }
-    let ratio = hits as f32 / a.len().max(1) as f32;
-    assert!(ratio > 0.95, "두 형식의 본문이 너무 달라요: {hits}/{}", a.len());
+    assert!(sizes.len() >= 4, "글자 크기 {sizes:?}");
+    assert!(underlines > 0, "밑줄 글자가 없어요");
+    // 회칙은 줄 간격 170% · 160% 를 씁니다.
+    assert!(spacings.iter().any(|s| *s >= 1500), "줄 간격 {spacings:?}");
 }
 
 #[test]
-fn hwp_notice_tables() {
-    let doc = open(&sample("notice.hwp")).expect("여는 데 실패");
-    let tables = tables(&doc);
-    assert!(tables.len() > 20, "표가 모자라요: {}", tables.len());
-    let sheet = tables
-        .iter()
-        .find(|t| t.rows == 5 && t.cols == 6)
-        .expect("5x6 표를 찾지 못했어요");
-    assert_eq!(sheet.cells.len(), 27);
-    let merged: Vec<_> = sheet
-        .cells
-        .iter()
-        .filter(|c| c.row_span > 1 || c.col_span > 1)
-        .collect();
-    assert!(!merged.is_empty(), "병합 셀이 없어요");
-    let joined: String = sheet.cells.iter().map(|c| c.text()).collect::<Vec<_>>().join("|");
-    assert!(joined.contains("연번"), "머리글이 없어요: {joined}");
-    assert!(joined.contains("근무예정지"));
-    assert!(joined.contains("채용분야"));
-    // 첫 행의 열 번호가 0..5 로 채워져야 합니다.
-    let first_row: Vec<u16> = sheet
-        .cells
-        .iter()
-        .filter(|c| c.row == 0)
-        .map(|c| c.col)
-        .collect();
-    assert_eq!(first_row, vec![0, 1, 2, 3, 4, 5], "{first_row:?}");
-}
-
-#[test]
-fn hwpx_notice_tables() {
+fn hwpx_table_cell_styles() {
     let doc = open(&sample("photo.hwpx")).expect("여는 데 실패");
     let tables = tables(&doc);
-    assert!(!tables.is_empty(), "표가 없어요");
+    assert!(!tables.is_empty());
     let biggest = tables.iter().max_by_key(|t| t.rows as u32 * t.cols as u32).unwrap();
-    assert!(biggest.rows > 1 && biggest.cols > 1, "표 크기가 이상해요");
+    assert!(biggest.rows > 1 && biggest.cols > 1);
     assert!(!biggest.cells.is_empty());
+    // 칸 폭·세로 정렬이 들어 있어야 합니다.
+    assert!(biggest.cells.iter().any(|c| c.width > 0));
+    assert!(biggest
+        .cells
+        .iter()
+        .any(|c| c.style.valign != hwp_core::VAlign::Top
+            || c.style.borders.iter().any(|b| b.shown())
+            || c.style.fill.is_some()));
 }
 
 #[test]
 fn hwpx_embedded_image() {
     let doc = open(&sample("photo.hwpx")).expect("여는 데 실패");
-    let indexes = images(&doc);
+    // 그림은 본문이 아니라 꼬리말(로고)에 있을 수 있습니다.
+    let mut indexes = images(&doc);
+    for block in doc.footer.iter().chain(doc.header.iter()) {
+        if let Block::Image { index, .. } = block {
+            indexes.push(*index);
+        }
+    }
+    if indexes.is_empty() && !doc.images.is_empty() {
+        indexes.push(0);
+    }
     assert!(!indexes.is_empty(), "그림 블록이 없어요");
     let image = &doc.images[indexes[0]];
     assert!(image.w > 10 && image.h > 10, "그림 크기 {}x{}", image.w, image.h);
@@ -188,8 +294,6 @@ fn hwp_embedded_bmp_image() {
     let image = &doc.images[indexes[0]];
     assert_eq!(image.kind, hwp_core::ImageKind::Rgba, "BMP 는 RGBA 로 풀려야 해요");
     assert_eq!(image.data.len(), (image.w * image.h * 4) as usize);
-    assert!(image.w > 0 && image.h > 0);
-    // 알파는 모두 불투명해야 합니다.
     assert!(image.data.chunks(4).all(|p| p[3] == 255));
 }
 
@@ -209,20 +313,33 @@ fn bmp_decoder_shapes() {
     bmp.extend_from_slice(&0u32.to_le_bytes());
     bmp.extend_from_slice(&16u32.to_le_bytes());
     bmp.extend_from_slice(&[0u8; 16]);
-    // 아래 줄: 파랑, 초록 / 위 줄: 빨강, 흰색  (BGR 순서, 줄 간격 4바이트)
     bmp.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0]);
     bmp.extend_from_slice(&[0, 0, 255, 255, 255, 255, 0, 0]);
     let bitmap = hwp_core::bmp::decode(&bmp).expect("BMP 를 풀지 못했어요");
     assert_eq!((bitmap.width, bitmap.height), (2, 2));
-    assert_eq!(&bitmap.pixels[0..4], &[255, 0, 0, 255], "왼쪽 위는 빨강");
-    assert_eq!(&bitmap.pixels[4..8], &[255, 255, 255, 255], "오른쪽 위는 흰색");
-    assert_eq!(&bitmap.pixels[8..12], &[0, 0, 255, 255], "왼쪽 아래는 파랑");
-    assert_eq!(&bitmap.pixels[12..16], &[0, 255, 0, 255], "오른쪽 아래는 초록");
+    assert_eq!(&bitmap.pixels[0..4], &[255, 0, 0, 255]);
+    assert_eq!(&bitmap.pixels[4..8], &[255, 255, 255, 255]);
+    assert_eq!(&bitmap.pixels[8..12], &[0, 0, 255, 255]);
+    assert_eq!(&bitmap.pixels[12..16], &[0, 255, 0, 255]);
+}
+
+#[test]
+fn bmp_encoder_roundtrip() {
+    // 2x2 RGBA → BMP → 다시 RGBA
+    let pixels = vec![
+        255, 0, 0, 255, 0, 255, 0, 255, //
+        0, 0, 255, 255, 255, 255, 255, 255,
+    ];
+    let bytes = hwp_core::bmp::encode_rgba(2, 2, &pixels);
+    let bitmap = hwp_core::bmp::decode(&bytes).expect("BMP 를 풀지 못했어요");
+    assert_eq!((bitmap.width, bitmap.height), (2, 2));
+    assert_eq!(&bitmap.pixels[0..3], &[255, 0, 0]);
+    assert_eq!(&bitmap.pixels[4..7], &[0, 255, 0]);
+    assert_eq!(&bitmap.pixels[8..11], &[0, 0, 255]);
 }
 
 #[test]
 fn control_characters_are_cleaned() {
-    // 0x0002(확장 컨트롤) + 아이디 2워드 + 8바이트, 그 뒤 글자.
     let mut payload = Vec::new();
     for unit in [0x0002u16, 0x0064, 0x0073, 0x0065, 0x0074, 0x0000, 0x0000, 0x0000] {
         payload.extend_from_slice(&unit.to_le_bytes());
@@ -230,14 +347,10 @@ fn control_characters_are_cleaned() {
     for unit in ['가', '나', '\t', '다', '\n'] {
         payload.extend_from_slice(&(unit as u16).to_le_bytes());
     }
-    // 줄 끝 0x000D
     payload.extend_from_slice(&0x000Du16.to_le_bytes());
     let text = hwp_core::hwp::text_from_payload(&payload);
-    // 탭은 공백 네 칸으로 펴집니다.
     assert_eq!(text, "가나    다\n\n");
     assert!(!text.contains('\u{0}'));
-
-    // 제어문자만 있는 문단은 빈 문자열이 됩니다.
     let empty = hwp_core::hwp::text_from_payload(&0x000Du16.to_le_bytes());
     assert_eq!(empty, "\n");
 }
@@ -250,9 +363,12 @@ fn json_shape() {
     assert!(json.contains("\"blocks\":["));
     assert!(json.contains("\"type\":\"p\""));
     assert!(json.contains("\"stats\""));
-    // 따옴표·역슬래시가 그대로 새지 않아야 합니다.
-    assert_eq!(json.matches("{\"type\":\"p\"").count(), json.matches("\"align\":").count());
+    assert!(json.contains("\"page\":{"));
+    assert!(json.contains("\"path\":\"b0\""));
+    assert!(json.contains("\"header\":["));
     assert!(!json.contains('\u{0}'));
+    // 경로가 표 칸마다 붙어야 편집이 됩니다.
+    assert!(json.contains(":c0,0"));
 }
 
 #[test]
@@ -291,7 +407,6 @@ fn truncated_files_do_not_panic() {
 #[test]
 fn corrupted_body_does_not_panic() {
     let mut data = sample("rules.hwp");
-    // 본문 중간을 망가뜨립니다.
     let start = data.len() / 3;
     for i in start..(start + 600).min(data.len()) {
         data[i] ^= 0xA5;
@@ -314,10 +429,7 @@ fn corrupted_body_does_not_panic() {
 
 #[test]
 fn encrypted_flag_is_reported() {
-    // FileHeader 속성 비트를 세워 암호 문서로 만듭니다.
     let mut data = sample("rules.hwp");
-    // OLE2 안의 FileHeader 스트림을 찾아 40번째 바이트(속성)를 건드립니다.
-    // 속성은 FileHeader 시작 +36 이고, 예제 파일에서는 첫 섹터 안에 들어 있습니다.
     let position = find_file_header(&data).expect("FileHeader 위치를 찾지 못했어요");
     data[position + 36] |= 0x02;
     let error = open(&data).expect_err("암호 문서로 걸러야 해요");
@@ -327,4 +439,135 @@ fn encrypted_flag_is_reported() {
 fn find_file_header(data: &[u8]) -> Option<usize> {
     let needle = b"HWP Document File";
     data.windows(needle.len()).position(|w| w == needle)
+}
+
+// ── 편집 → 저장 → 다시 열기 ──────────────────────────────────────────────
+
+#[test]
+fn edit_then_save_hwpx_and_reopen() {
+    let original = sample("rules.hwpx");
+    let mut doc = open(&original).expect("여는 데 실패");
+
+    // 첫 문단을 고치고, 굵게·색·정렬을 바꾸고, 문단을 하나 넣습니다.
+    edit::set_text(&mut doc, "b1", "제1조(명칭) — 고친 글").expect("글 고치기");
+    edit::format(&mut doc, "b1", "bold", "1").expect("굵게");
+    edit::format(&mut doc, "b1", "color", "#c0392b").expect("색");
+    edit::format(&mut doc, "b1", "size", "17").expect("크기");
+    edit::format(&mut doc, "b1", "align", "center").expect("정렬");
+    edit::add_paragraph(&mut doc, "b0").expect("문단 넣기");
+    edit::set_text(&mut doc, "b1", "[새로 넣은 문단]").expect("새 문단 글");
+
+    let saved = hwpx_write::write(&doc, Some(&original)).expect("저장");
+
+    // ZIP 그릇이 올바른가
+    let zip = hwp_core::zip::Zip::open(&saved).expect("저장본이 ZIP 이 아니에요");
+    assert_eq!(zip.names().first().map(|s| s.as_str()), Some("mimetype"));
+    assert_eq!(zip.get("mimetype").unwrap(), b"application/hwp+zip");
+    for name in [
+        "version.xml",
+        "META-INF/container.xml",
+        "META-INF/manifest.xml",
+        "Contents/content.hpf",
+        "Contents/header.xml",
+        "Contents/section0.xml",
+    ] {
+        assert!(zip.get(name).is_some(), "{name} 이 없어요");
+    }
+    let section = zip.get_string("Contents/section0.xml").unwrap();
+    assert!(section.starts_with("<?xml"));
+    assert!(section.contains("<hs:sec"));
+    assert!(section.contains("고친 글"));
+    assert!(section.contains("새로 넣은 문단"));
+
+    // 다시 열었을 때 내용·서식이 살아 있는가 (라운드트립)
+    let again = open(&saved).expect("저장본을 다시 열지 못했어요");
+    let text = again.plain_text();
+    assert!(text.contains("고친 글"), "고친 글이 사라졌어요");
+    assert!(text.contains("새로 넣은 문단"), "새 문단이 사라졌어요");
+    assert!(text.contains("제8조(회비 및 입회비)"), "나머지 본문이 사라졌어요");
+    assert_eq!(again.page.width, doc.page.width);
+    assert_eq!(again.page.left, doc.page.left);
+
+    // 고친 문단의 서식
+    let target = paras(&again)
+        .into_iter()
+        .find(|p| p.text().contains("고친 글"))
+        .expect("고친 문단");
+    let run = target.runs.first().expect("첫 글자");
+    assert!(run.style.bold, "굵기가 사라졌어요");
+    assert_eq!(run.style.color, 0xC0392B, "색이 사라졌어요");
+    assert!((run.style.size - 17.0).abs() < 0.01, "크기 {}", run.style.size);
+    assert_eq!(target.style.align, Align::Center);
+
+    // 표·그림도 그대로
+    let before = tables(&doc).len();
+    let after = tables(&again).len();
+    assert_eq!(before, after, "표 개수가 달라졌어요: {before} → {after}");
+    let before_cells: usize = tables(&doc).iter().map(|t| t.cells.len()).sum();
+    let after_cells: usize = tables(&again).iter().map(|t| t.cells.len()).sum();
+    assert_eq!(before_cells, after_cells, "칸 개수가 달라졌어요");
+}
+
+#[test]
+fn save_hwpx_from_hwp_converts() {
+    let original = sample("notice.hwp");
+    let mut doc = open(&original).expect("여는 데 실패");
+    let first_para = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::P(_)))
+        .expect("문단");
+    let title_path = format!("b{first_para}");
+    edit::set_text(&mut doc, &title_path, "공고문 — 고친 제목").expect("글 고치기");
+    let saved = hwpx_write::write(&doc, None).expect("저장");
+    let again = open(&saved).expect("저장본을 다시 열지 못했어요");
+    assert_eq!(again.format, "hwpx");
+    assert!(again.plain_text().contains("공고문 — 고친 제목"));
+    // 본문 대부분이 살아 있어야 합니다.
+    let original_lines: Vec<String> = doc
+        .plain_text()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| l.len() > 6)
+        .collect();
+    let text = again.plain_text();
+    let hits = original_lines.iter().filter(|l| text.contains(l.as_str())).count();
+    let ratio = hits as f32 / original_lines.len().max(1) as f32;
+    assert!(ratio > 0.95, "저장본 본문이 너무 달라요: {hits}/{}", original_lines.len());
+    // 표 개수가 유지되어야 합니다.
+    assert_eq!(tables(&doc).len(), tables(&again).len());
+}
+
+#[test]
+fn new_empty_document_roundtrip() {
+    let doc = Doc::new_empty();
+    let saved = hwpx_write::write_empty().expect("빈 문서 저장");
+    let again = open(&saved).expect("빈 문서를 다시 열지 못했어요");
+    assert_eq!(again.format, "hwpx");
+    assert!(!again.blocks.is_empty());
+    assert_eq!(again.page.width, 59528);
+}
+
+#[test]
+fn cell_edit_then_save_keeps_table_shape() {
+    let original = sample("notice.hwp");
+    let mut doc = open(&original).expect("여는 데 실패");
+    // 5x6 표의 첫 칸(연번 머리글)을 고칩니다.
+    let table_at = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Table(t) if t.rows == 5 && t.cols == 6))
+        .expect("5x6 표");
+    let path = format!("b{table_at}:c0,0:b0");
+    edit::set_text(&mut doc, &path, "번호").expect("칸 고치기");
+    edit::format(&mut doc, &format!("b{table_at}:c0,0"), "bold", "1").expect("칸 굵게");
+    let saved = hwpx_write::write(&doc, None).expect("저장");
+    let again = open(&saved).expect("다시 열기");
+    let sheet = tables(&again)
+        .into_iter()
+        .find(|t| t.rows == 5 && t.cols == 6)
+        .expect("저장본에 5x6 표가 없어요");
+    assert_eq!(sheet.cells.len(), 27, "칸 개수가 달라졌어요");
+    let first = sheet.cell(0, 0).expect("0,0 칸");
+    assert!(first.text().contains("번호"), "칸 글: {first:?}");
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""미리보기 4컷 — 실제 문서 내용과 이 앱의 화면 코드(Ui·DocView·ViewerActivity)의
+"""미리보기 4컷 (v1.1.0) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
 색·치수·문구를 그대로 옮겨 그린 목업입니다.
 
 문서 본문은 **진짜 Rust 코어가 뽑은 결과**(`cargo run --example dump -- --json`)로 그리고,
-배치 규칙(여백·줄 높이·표 칸 폭)은 Layout.java 와 같은 숫자를 씁니다.
+배치 규칙(용지 여백·줄 간격·표 칸 여백·열 폭)은 Layout.java 와 같은 숫자를 씁니다.
 
-    python3 tools/preview.py   →  downloads/hwp-viewer-1.0.0-preview.png
+    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.0-preview.png
 """
 import json
 import os
@@ -15,10 +15,10 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = "/workspace/downloads/hwp-viewer-1.0.0-preview.png"
+OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.0-preview.png")
 SANS = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf"
 SERIF = "/usr/share/fonts/pickle-hwp/NotoSerifCJKkr-Regular.otf"
-# 굵은 글꼴이 따로 없어 같은 글꼴로 그립니다(모양은 같고 굵기만 다름)
+# 굵은 글꼴 파일이 따로 없어 같은 글꼴로 그립니다(모양은 같고 굵기만 다름).
 SANS_BOLD = SANS
 SERIF_BOLD = SERIF
 
@@ -32,7 +32,6 @@ LINE = (220, 213, 198)
 ACCENT = (46, 92, 75)
 ACCENT_SOFT = (230, 237, 231)
 HILITE = (255, 226, 106)
-HILITE_CUR = (255, 194, 74)
 
 DARK_DESK = (14, 15, 16)
 DARK_PAPER = (26, 27, 29)
@@ -77,6 +76,15 @@ def rect(d, box, radius=0, fill=None, outline=None, width=1):
         d.rectangle(b, fill=fill, outline=outline, width=max(1, P(width)))
 
 
+def rgb(value, fallback=(0, 0, 0)):
+    if not value:
+        return fallback
+    value = value.lstrip("#")
+    if len(value) != 6:
+        return fallback
+    return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16))
+
+
 # ── 문서 읽기 ────────────────────────────────────────────────────────────────
 
 def load_doc(sample):
@@ -97,73 +105,133 @@ def load_doc(sample):
     return json.loads(payload[start:])
 
 
+def save_hwpx(sample, out):
+    env = dict(os.environ)
+    env.setdefault("CARGO_HOME", "/workspace/.cargo")
+    env.setdefault("RUSTUP_HOME", "/workspace/.rustup")
+    env["PATH"] = env["CARGO_HOME"] + "/bin:" + env.get("PATH", "")
+    env.setdefault("CC", "/workspace/toolchain/cc-gnu.sh")
+    env.setdefault("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "/workspace/toolchain/cc-gnu.sh")
+    result = subprocess.run(
+        ["cargo", "run", "-q", "--example", "save", "--", sample, out],
+        cwd=os.path.join(HERE, "rust"), env=env, capture_output=True, text=True)
+    if result.returncode != 0:
+        print("저장 실행 실패:", result.stderr[-400:], file=sys.stderr)
+        return 0
+    return os.path.getsize(out) if os.path.exists(out) else 0
+
+
 # ── 지면 배치 (Layout.java 와 같은 규칙) ────────────────────────────────────
 
-def wrap_paragraph(para, width, unit, bold_font, regular_font):
-    """문단 → 줄 목록. 줄마다 [(글자, 폭, 크기, 굵게, 시작위치, 끝위치)]"""
+class View:
+    def __init__(self, doc, width, unit, font_scale=1.0):
+        page = doc.get("page", {})
+        self.doc = doc
+        self.width = width
+        self.unit = unit * font_scale
+        ratio = (page.get("h", 84188) / float(page.get("w", 59528))) or 1.414
+        self.height = width * max(0.4, min(2.5, ratio))
+        scale = width / float(page.get("w", 59528) or 59528)
+        self.pad_l = max(6.0, min(width * 0.22, page.get("left", 4960) * scale))
+        self.pad_r = max(6.0, min(width * 0.22, page.get("right", 4960) * scale))
+        self.pad_t = max(6.0, min(self.height * 0.22, page.get("top", 5952) * scale))
+        self.pad_b = max(6.0, min(self.height * 0.22, page.get("bottom", 2267) * scale))
+        self.content = self.width - self.pad_l - self.pad_r
+        self.body = self.height - self.pad_t - self.pad_b
+
+    def hwp(self, value):
+        """HWPUNIT → 글자 기준 px."""
+        return (value or 0) / 100.0 * self.unit
+
+
+def run_font(style):
+    if style.get("sans"):
+        return SANS_BOLD if style.get("bold") else SANS
+    return SERIF_BOLD if style.get("bold") else SERIF
+
+
+def wrap_para(view, para, width):
+    """문단 → 줄 목록. 줄마다 (segs, 폭, 높이) — segs 는 (글자, 폭, 스타일)."""
+    spacing = max(50.0, para.get("ls", 160))
+    indent = view.hwp(para.get("indent", 0))
+    available = max(24.0, width - max(0.0, view.hwp(para.get("ml", 0)))
+                    - max(0.0, view.hwp(para.get("mr", 0))))
     lines = []
     current = []
     current_width = 0.0
     current_height = 0.0
-    offset = 0
-    for run in para["runs"]:
-        size = run["size"] * unit
-        path = bold_font if run["bold"] else regular_font
-        body = run["t"]
-        i = 0
-        while i < len(body):
-            j = i
-            while j < len(body) and body[j] == " ":
-                j += 1
-            while j < len(body) and body[j] != " ":
-                j += 1
-            while j < len(body) and body[j] == " ":
-                j += 1
-            token = body[i:j]
-            token_width = measure(token, path, size) if token else 0.0
-            if current and current_width + token_width > width:
-                lines.append((current, current_width, current_height))
-                current, current_width, current_height = [], 0.0, 0.0
-            if token_width > width and not current:
-                # 한 단어가 한 줄보다 길면 글자로 자릅니다
-                piece = ""
-                for ch in token:
-                    trial = piece + ch
-                    if measure(trial, path, size) > width and piece:
-                        current.append((piece, measure(piece, path, size), size, run["bold"]))
-                        lines.append((current, sum(p[1] for p in current), size * 1.62))
-                        current, piece = [], ch
-                    else:
-                        piece = trial
-                if piece:
-                    current.append((piece, measure(piece, path, size), size, run["bold"]))
-                    current_width += current[-1][1]
-                    current_height = max(current_height, size * 1.62)
-            else:
-                if token:
-                    current.append((token, token_width, size, run["bold"]))
-                    current_width += token_width
-                    current_height = max(current_height, size * 1.62)
-            i = j
-        offset += len(body)
-    if current:
-        lines.append((current, current_width, current_height))
+
+    def flush():
+        nonlocal current, current_width, current_height
+        if current:
+            lines.append((current, current_width, current_height))
+            current, current_width, current_height = [], 0.0, 0.0
+
+    for run in para.get("runs", []):
+        size = max(4.0, run.get("size", 10) * view.unit)
+        path = run_font(run)
+        body = run.get("t", "")
+        parts = body.split("\n")
+        for index, part in enumerate(parts):
+            if index > 0:
+                flush()
+            i = 0
+            while i < len(part):
+                j = i
+                while j < len(part) and part[j] == " ":
+                    j += 1
+                while j < len(part) and part[j] != " ":
+                    j += 1
+                while j < len(part) and part[j] == " ":
+                    j += 1
+                token = part[i:j]
+                token_width = measure(token, path, size) if token else 0.0
+                if current and current_width + token_width > available:
+                    flush()
+                if token_width > available and not current:
+                    piece = ""
+                    for ch in token:
+                        trial = piece + ch
+                        if measure(trial, path, size) > available and piece:
+                            current.append((piece, measure(piece, path, size), run))
+                            current_width += measure(piece, path, size)
+                            current_height = max(current_height, max(size * 1.08, size * spacing / 100.0))
+                            flush()
+                            piece = ch
+                        else:
+                            piece = trial
+                    if piece:
+                        w = measure(piece, path, size)
+                        current.append((piece, w, run))
+                        current_width += w
+                        current_height = max(current_height, max(size * 1.08, size * spacing / 100.0))
+                else:
+                    if token:
+                        current.append((token, token_width, run))
+                        current_width += token_width
+                        current_height = max(current_height, max(size * 1.08, size * spacing / 100.0))
+                i = j
+    flush()
     if not lines:
-        lines.append(([], 0.0, para["runs"][0]["size"] * unit * 1.62 if para["runs"] else 10 * unit * 1.62))
-    return lines
+        size = max(4.0, (para.get("runs", [{}])[0].get("size", 10) if para.get("runs") else 10) * view.unit)
+        lines.append(([], 0.0, max(size * 1.08, size * spacing / 100.0)))
+    return lines, indent, para.get("align", "justify")
 
 
-def layout_table(table, available, unit, bold_font, regular_font, inner=4):
-    cols = max(table["cols"], 1)
-    rows = max(table["rows"], 1)
+def layout_table(view, table, available):
+    cols = max(1, table.get("cols", 1))
+    rows = max(1, table.get("rows", 1))
     widths = [0.0] * cols
-    for cell in table["cells"]:
-        if cell["c"] >= cols:
-            continue
-        share = cell["w"] / cell["cs"] if cell["w"] else 0.0
-        widths[cell["c"]] = max(widths[cell["c"]], share)
+    colw = table.get("colw", [])
+    for index in range(min(cols, len(colw))):
+        widths[index] = float(colw[index] or 0)
+    for index in range(cols):
+        if widths[index] <= 0:
+            for cell in table.get("cells", []):
+                if cell["c"] <= index < cell["c"] + max(1, cell["cs"]) and cell.get("w"):
+                    widths[index] = max(widths[index], cell["w"] / float(max(1, cell["cs"])))
     known = [w for w in widths if w > 0]
-    average = (sum(known) / len(known)) if known else 1.0
+    average = (sum(known) / len(known)) if known else 1000.0
     widths = [w if w > 0 else average for w in widths]
     total = sum(widths) or 1.0
     scale = available / total
@@ -174,30 +242,41 @@ def layout_table(table, available, unit, bold_font, regular_font, inner=4):
 
     row_heights = [0.0] * rows
     placed = []
-    for cell in table["cells"]:
+    for cell in table.get("cells", []):
         if cell["r"] >= rows or cell["c"] >= cols:
             continue
-        last_col = min(cols, cell["c"] + cell["cs"]) - 1
+        style = cell.get("style", {})
+        pad = style.get("pad", [141, 141, 0, 0])
+        pad_l = view.hwp(pad[0])
+        pad_r = view.hwp(pad[1])
+        pad_t = view.hwp(pad[2])
+        pad_b = view.hwp(pad[3])
+        last_col = min(cols, cell["c"] + max(1, cell["cs"])) - 1
         left = col_x[cell["c"]]
         right = col_x[last_col + 1]
-        inner_width = max(8.0, right - left - inner * 2)
+        inner = max(10.0, right - left - pad_l - pad_r)
         lines = []
         align = "left"
-        for block in cell["blocks"]:
-            if block["type"] != "p":
+        for block in cell.get("blocks", []):
+            if block.get("type") != "p":
                 continue
             if not lines:
-                align = block["align"]
-            lines.extend(wrap_paragraph(block, inner_width, unit, bold_font, regular_font))
-        height = sum(line[2] for line in lines) + inner * 1.75
+                align = block.get("align", "left")
+            para_lines, _indent, _align = wrap_para(view, block, inner)
+            lines.extend(para_lines)
+        height = pad_t + pad_b + sum(line[2] for line in lines)
+        if height <= pad_t + pad_b:
+            height += max(view.unit * 10 * 1.08, view.unit * 10 * 1.6)
         placed.append({"left": left, "width": right - left, "lines": lines, "align": align,
-                       "height": height, "row": cell["r"], "row_end": min(rows, cell["r"] + cell["rs"])})
+                       "height": height, "row": cell["r"],
+                       "row_end": min(rows, cell["r"] + max(1, cell["rs"])),
+                       "pad": (pad_l, pad_r, pad_t, pad_b), "style": style})
         share = height / max(1, cell["rs"])
-        for r in range(cell["r"], min(rows, cell["r"] + cell["rs"])):
+        for r in range(cell["r"], min(rows, cell["r"] + max(1, cell["rs"]))):
             row_heights[r] = max(row_heights[r], share)
     for r in range(rows):
         if row_heights[r] <= 0:
-            row_heights[r] = 10 * unit * 1.62
+            row_heights[r] = view.unit * 10 * 1.6
     row_y = [0.0]
     for h in row_heights:
         row_y.append(row_y[-1] + h)
@@ -218,18 +297,44 @@ def slice_table(table, from_row, to_row):
     return {"width": table["width"], "height": table["row_y"][to_row] - offset, "cells": cells,
             "row_y": [value - offset for value in table["row_y"][from_row:to_row + 1]],
             "rows": to_row - from_row,
-            "row_heights": table["row_heights"][from_row:to_row], "offset": offset}
+            "row_heights": table["row_heights"][from_row:to_row]}
 
 
-def build_page(doc, view, unit, font_scale=1.0):
-    unit = unit * font_scale
-    page_width = view["width"]
-    padding = max(14.0, page_width * 0.055)
-    content = page_width - padding * 2
-    page_height = page_width * 1.414
+def layout_blocks(view, blocks, width):
+    """머리말·꼬리말처럼 한 덩어리로 놓는 블록들."""
+    items = []
+    y = 0.0
+    for block in blocks:
+        if block.get("type") == "p":
+            lines, indent, align = wrap_para(view, block, width)
+            y += view.hwp(block.get("sb", 0))
+            for index, (segs, line_width, height) in enumerate(lines):
+                items.append({"kind": "line", "y": y, "height": height, "segs": segs,
+                              "width": line_width, "align": align,
+                              "indent": indent if index == 0 else 0.0})
+                y += height
+            y += view.hwp(block.get("sa", 0))
+        elif block.get("type") == "table":
+            table = layout_table(view, block, width)
+            table["y"] = y
+            items.append({"kind": "table", "y": y, "table": table})
+            y += table["height"] + view.hwp(120)
+    return items, y
+
+
+def build_page(view):
+    # 머리말·꼬리말을 먼저 재서 본문 시작을 밀어 둡니다(덮이지 않게).
+    header, header_h = layout_blocks(view, view.doc.get("header", []), view.content)
+    footer, footer_h = layout_blocks(view, view.doc.get("footer", []), view.content)
+    if header_h > 0:
+        view.pad_t = max(view.pad_t, header_h + 14)
+    if footer_h > 0:
+        view.pad_b = max(view.pad_b, footer_h + 14)
+    view.body = view.height - view.pad_t - view.pad_b
     pages = []
     items = []
     y = 0.0
+    body = view.body
 
     def new_page():
         nonlocal items, y
@@ -237,23 +342,26 @@ def build_page(doc, view, unit, font_scale=1.0):
         items = []
         y = 0.0
 
-    for block in doc["blocks"]:
-        if block["type"] == "p":
-            for segs, width, height in wrap_paragraph(block, content, unit, SERIF_BOLD, SERIF):
-                if y + height > page_height and y > 0:
+    for block in view.doc.get("blocks", []):
+        if block.get("type") == "p":
+            y += view.hwp(block.get("sb", 0))
+            lines, indent, align = wrap_para(view, block, view.content)
+            for index, (segs, line_width, height) in enumerate(lines):
+                if y + height > body and y > 0:
                     new_page()
                 items.append({"kind": "line", "y": y, "height": height, "segs": segs,
-                              "width": width, "align": block["align"]})
+                              "width": line_width, "align": align,
+                              "indent": indent if index == 0 else 0.0})
                 y += height
-            y += max(2.0, 3.2 * unit)
-        elif block["type"] == "table":
-            table = layout_table(block, content, unit, SERIF_BOLD, SERIF)
+            y += view.hwp(block.get("sa", 0))
+        elif block.get("type") == "table":
+            table = layout_table(view, block, view.content)
             row = 0
             while row < table["rows"]:
-                room = page_height - y
+                room = body - y
                 if table["row_heights"][row] > room and y > 0:
                     new_page()
-                    room = page_height
+                    room = body
                 end = row
                 used = 0.0
                 while end < table["rows"] and used + table["row_heights"][end] <= room:
@@ -268,177 +376,295 @@ def build_page(doc, view, unit, font_scale=1.0):
                 row = end
                 if row < table["rows"]:
                     new_page()
-            y += 6 * unit
-        if y > page_height:
+            y += view.hwp(200)
+        if y > body:
             new_page()
     pages.append(items)
-    return {"pages": pages, "width": page_width, "height": page_height, "padding": padding,
-            "content": content, "unit": unit}
+    view.pages = pages
+    view.header = header
+    view.header_h = header_h
+    view.footer = footer
+    view.footer_h = footer_h
+    view.header_y = max(2.0, view.pad_t - header_h - 6.0)
+    view.footer_y = max(view.pad_t, min(view.height - view.pad_b + 4.0,
+                                       view.height - footer_h - 2.0))
+    return view
 
 
 # ── 화면 그리기 ─────────────────────────────────────────────────────────────
 
-def draw_toolbar(d, view, dark, title, page_label, status):
-    ink = DARK_INK if dark else INK
-    sub = DARK_SUB if dark else SUB
-    text(d, (18, 26), "←", 22, ink, SANS)
-    text(d, (46, 24), title, 15.5, ink, SANS_BOLD)
-    label = "주간" if dark else "야간"
-    rect(d, (view["width"] - 52, 12, view["width"] - 8, 44), 8,
-         DARK_CARD if dark else CARD, DARK_LINE if dark else LINE, 1)
-    text(d, (view["width"] - 30, 28), label, 12.5, ink, SANS, "mm")
-
-    chips = ["작게", "보통", "크게"]
-    x = 10
-    active = 2 if view.get("big") else 1
-    for i, chip in enumerate(chips):
-        width = 48
-        fill = (DARK_ACCENT_SOFT if dark else ACCENT_SOFT) if i == active else (DARK_CARD if dark else CARD)
-        stroke = (DARK_ACCENT if dark else ACCENT) if i == active else (DARK_LINE if dark else LINE)
-        rect(d, (x, 62, x + width, 94), 8, fill, stroke, 1)
-        text(d, (x + width / 2, 78), chip, 12, (DARK_ACCENT if dark else ACCENT) if i == active else ink, SANS, "mm")
-        x += width + 6
-    x += 10
-    for label, width in (("검색", 74), ("복사", 50), ("PDF로 저장", 88)):
-        rect(d, (x, 62, x + width, 94), 8, DARK_CARD if dark else CARD, DARK_LINE if dark else LINE, 1)
-        text(d, (x + width / 2, 78), label, 12, ink, SANS, "mm")
-        x += width + 6
-
-    text(d, (14, view["height"] - 22), status, 11, sub, SANS)
-    text(d, (view["width"] - 14, view["height"] - 22), page_label, 11, sub, SANS, "ra")
+def draw_line_segs(d, view, segs, x, y, height, ink, page_number=1, shade_ok=True):
+    cursor = x
+    for seg_text, seg_width, run in segs:
+        style = run
+        size = max(4.0, style.get("size", 10) * view.unit)
+        path = run_font(style)
+        color = rgb(style.get("color"), (0, 0, 0))
+        if color == (0, 0, 0):
+            color = ink
+        if style.get("pg"):
+            seg_text = str(page_number)
+        if style.get("shade") and shade_ok:
+            rect(d, (cursor, y + 1, cursor + seg_width, y + height - 1), 0, rgb(style["shade"]))
+        d.text((P(cursor), P(y + size * 1.02)), seg_text, font=font(path, size), fill=color, anchor="ls")
+        if style.get("under") or style.get("strike"):
+            if style.get("under"):
+                ay = y + size * 1.02 + size * 0.14
+                d.line([P(cursor), P(ay), P(cursor + seg_width), P(ay)], fill=color, width=max(1, P(size * 0.05)))
+            if style.get("strike"):
+                ay = y + size * 1.02 - size * 0.30
+                d.line([P(cursor), P(ay), P(cursor + seg_width), P(ay)], fill=color, width=max(1, P(size * 0.05)))
+        cursor += seg_width
 
 
-def draw_search_bar(d, view, dark, query, hit_label):
-    ink = DARK_INK if dark else INK
-    sub = DARK_SUB if dark else SUB
-    rect(d, (12, 108, view["width"] - 150, 148), 9, DARK_CARD if dark else CARD, DARK_LINE if dark else LINE, 1)
-    text(d, (24, 128), query, 13, ink, SANS, "lm")
-    text(d, (view["width"] - 124, 128), hit_label, 11, sub, SANS, "rm")
-    for i, glyph in enumerate(("▲", "▼", "×")):
-        text(d, (view["width"] - 104 + i * 30, 128), glyph, 12, ink, SANS, "mm")
+def draw_items(d, view, items, x0, y0, ink, line_color, dark, page_number, selected=None, room=None):
+    for item in items:
+        top = y0 + item["y"]
+        if room is not None and item["y"] > room:
+            break
+        if item["kind"] == "line":
+            indent = item.get("indent", 0.0)
+            available = view.content - indent
+            offset = 0.0
+            if item["align"] == "center":
+                offset = max(0.0, (available - item["width"]) / 2)
+            elif item["align"] == "right":
+                offset = max(0.0, available - item["width"])
+            cursor = x0 + view.pad_l + indent + offset
+            draw_line_segs(d, view, item["segs"], cursor, top, item["height"], ink, page_number)
+        elif item["kind"] == "table":
+            table = item["table"]
+            left = x0 + view.pad_l
+            top_t = top
+            for cell in table["cells"]:
+                cx = left + cell["left"]
+                cy = top_t + table["row_y"][cell["row"]]
+                bottom = top_t + table["row_y"][cell["row_end"]]
+                style = cell.get("style", {})
+                if style.get("fill"):
+                    rect(d, (cx, cy, cx + cell["width"], bottom), 0, rgb(style["fill"]))
+                borders = style.get("borders", [])
+                for side in range(4):
+                    if side >= len(borders):
+                        continue
+                    border = borders[side]
+                    if not border.get("k") or not border.get("w", 0):
+                        continue
+                    color = rgb(border.get("c"), (0, 0, 0))
+                    if color == (0, 0, 0):
+                        color = line_color
+                    width = max(1.0, border.get("w", 0.12) * 2.83 * view.unit * 0.55)
+                    if side == 0:
+                        d.line([P(cx), P(cy), P(cx), P(bottom)], fill=color, width=max(1, P(width)))
+                    elif side == 1:
+                        d.line([P(cx + cell["width"]), P(cy), P(cx + cell["width"]), P(bottom)],
+                               fill=color, width=max(1, P(width)))
+                    elif side == 2:
+                        d.line([P(cx), P(cy), P(cx + cell["width"]), P(cy)], fill=color, width=max(1, P(width)))
+                    else:
+                        d.line([P(cx), P(bottom), P(cx + cell["width"]), P(bottom)],
+                               fill=color, width=max(1, P(width)))
+                pad_l, pad_r, pad_t, pad_b = cell["pad"]
+                inner = max(4.0, cell["width"] - pad_l - pad_r)
+                total = sum(line[2] for line in cell["lines"])
+                available = max(0.0, bottom - cy - pad_t - pad_b)
+                if style.get("valign") == "center":
+                    ly = cy + pad_t + max(0.0, (available - total) / 2)
+                elif style.get("valign") == "bottom":
+                    ly = cy + pad_t + max(0.0, available - total)
+                else:
+                    ly = cy + pad_t
+                for segs, line_width, height in cell["lines"]:
+                    offset = 0.0
+                    if cell["align"] == "center":
+                        offset = max(0.0, (inner - line_width) / 2)
+                    elif cell["align"] == "right":
+                        offset = max(0.0, inner - line_width)
+                    draw_line_segs(d, view, segs, cx + pad_l + offset, ly, height, ink, page_number)
+                    ly += height
 
 
-def draw_doc(d, box, built, dark, hits=None, current=None, page_index=0):
-    """box = (x, y, width, heightRoom)"""
+def draw_doc(d, view, box, dark, page_index=0, selected=None):
     paper = DARK_PAPER if dark else PAPER
     ink = DARK_INK if dark else INK
     line_color = DARK_LINE if dark else LINE
     sub = DARK_SUB if dark else SUB
     x0, y0, width, room = box
-    page = built["pages"][min(page_index, len(built["pages"]) - 1)]
-    padding = built["padding"]
-    height = built["height"]
+    height = view.height
     d.rectangle([P(x0), P(y0), P(x0 + width), P(y0 + room)], fill=(DARK_DESK if dark else DESK))
-    rect(d, (x0 + 2, y0 + 3, x0 + width + 2, y0 + height + 3), 0, (0, 0, 0, 40) if not dark else (0, 0, 0, 120))
-    rect(d, (x0, y0, x0 + width, y0 + height), 0, paper, line_color, 1)
 
-    for item in page:
-        top = y0 + item["y"]
-        if top > y0 + room:
+    # 이어지는 쪽까지 그려 스크롤한 화면처럼 보이게 합니다.
+    offset = 0.0
+    index = page_index
+    while index < len(view.pages) and offset < room:
+        top = y0 + offset
+        rect(d, (x0 + 2, top + 3, x0 + width + 2, top + height + 3), 0,
+             (0, 0, 0, 90) if dark else (0, 0, 0, 25))
+        rect(d, (x0, top, x0 + width, top + height), 0, paper, line_color, 1)
+        draw_items(d, view, view.header, x0, top + view.header_y, ink, line_color, dark, index + 1)
+        draw_items(d, view, view.footer, x0, top + view.footer_y, ink, line_color, dark, index + 1)
+        draw_items(d, view, view.pages[index], x0, top + view.pad_t, ink, line_color, dark,
+                   index + 1, selected, room=height - view.pad_b)
+        if view.doc.get("pageNumber"):
+            text(d, (x0 + width / 2, top + height - view.pad_b * 1.6), str(index + 1), 9, sub, SERIF, "ms")
+        offset += height + 14
+        index += 1
+
+
+def draw_top_bar(d, view, dark, title, file_name, mode=False):
+    ink = DARK_INK if dark else INK
+    sub = DARK_SUB if dark else SUB
+    width = view["width"]
+    text(d, (18, 30), "←", 22, ink, SANS, "lm")
+    text(d, (44, 22), title, 14.5, ink, SANS_BOLD)
+    text(d, (44, 40), file_name, 10.5, sub, SANS)
+    # 편집 / 읽기
+    fill = (DARK_ACCENT_SOFT if dark else ACCENT_SOFT) if mode else (DARK_CARD if dark else CARD)
+    stroke = (DARK_ACCENT if dark else ACCENT) if mode else (DARK_LINE if dark else LINE)
+    rect(d, (width - 104, 14, width - 54, 44), 8, fill, stroke, 1)
+    text(d, (width - 79, 29), "읽기" if mode else "편집", 12.5,
+         (DARK_ACCENT if dark else ACCENT) if mode else ink, SANS, "mm")
+    rect(d, (width - 50, 14, width - 6, 44), 8, DARK_CARD if dark else CARD,
+         DARK_LINE if dark else LINE, 1)
+    text(d, (width - 28, 29), "주간" if dark else "야간", 12.5, ink, SANS, "mm")
+
+
+def draw_read_bar(d, view, dark, active=1):
+    ink = DARK_INK if dark else INK
+    width = view["width"]
+    x = 10
+    for index, chip in enumerate(("작게", "보통", "크게")):
+        selected = index == active
+        rect(d, (x, 52, x + 48, 84), 8,
+             (DARK_ACCENT_SOFT if dark else ACCENT_SOFT) if selected else (DARK_CARD if dark else CARD),
+             (DARK_ACCENT if dark else ACCENT) if selected else (DARK_LINE if dark else LINE), 1)
+        text(d, (x + 24, 68), chip, 12,
+             (DARK_ACCENT if dark else ACCENT) if selected else ink, SANS, "mm")
+        x += 54
+    x += 8
+    for label, w in (("검색", 70), ("복사", 58), ("PDF로 저장", 88), ("HWPX로 저장", 96)):
+        if x + w > width - 6:
             break
-        if item["kind"] == "line":
-            width_line = item["width"]
-            offset = 0.0
-            if item["align"] == "center":
-                offset = max(0.0, (built["content"] - width_line) / 2)
-            elif item["align"] == "right":
-                offset = max(0.0, built["content"] - width_line)
-            cursor = x0 + padding + offset
-            for seg_text, seg_width, size, bold in item["segs"]:
-                path = SERIF_BOLD if bold else SERIF
-                if hits and seg_text.strip():
-                    # 검색어 하이라이트
-                    local = 0
-                    while True:
-                        at = seg_text.find(hits, local)
-                        if at < 0:
-                            break
-                        before = measure(seg_text[:at], path, size)
-                        hit_width = measure(hits, path, size)
-                        d.rectangle([P(cursor + before), P(top + 1),
-                                     P(cursor + before + hit_width), P(top + item["height"] - 1)],
-                                    fill=HILITE_CUR if current else HILITE)
-                        local = at + len(hits)
-                text(d, (cursor, top + size * 1.2), seg_text, size, ink, path, "ls")
-                cursor += seg_width
-        elif item["kind"] == "table":
-            table = item["table"]
-            left = x0 + padding
-            top_t = top
-            rect(d, (left, top_t, left + table["width"], top_t + table["height"]), 0,
-                 (32, 33, 36) if dark else (255, 255, 255), line_color, 1)
-            for cell in table["cells"]:
-                cx = left + cell["left"]
-                cy = top_t + table["row_y"][cell["row"]]
-                bottom = top_t + table["row_y"][cell["row_end"]]
-                rect(d, (cx, cy, cx + cell["width"], bottom), 0, None, line_color, 1)
-                inner = 4.0
-                ly = cy + inner * 0.9
-                for segs, width_c, height_c in cell["lines"]:
-                    offset = 0.0
-                    if cell["align"] == "center":
-                        offset = max(0.0, (cell["width"] - inner * 2 - width_c) / 2)
-                    elif cell["align"] == "right":
-                        offset = max(0.0, cell["width"] - inner * 2 - width_c)
-                    cursor = cx + inner + offset
-                    for seg_text, seg_width, size, bold in segs:
-                        path = SERIF_BOLD if bold else SERIF
-                        text(d, (cursor, ly + size * 1.2), seg_text, size, ink, path, "ls")
-                        cursor += seg_width
-                    ly += height_c
-    # 쪽 번호
-    text(d, (x0 + width / 2, y0 + height - 10), str(page_index + 1), 9, sub, SERIF, "ms")
+        rect(d, (x, 52, x + w, 84), 8, DARK_CARD if dark else CARD, DARK_LINE if dark else LINE, 1)
+        text(d, (x + w / 2, 68), label, 12, ink, SANS, "mm")
+        x += w + 6
 
 
-def panel_main(data, dark=False, big=False, query=None, hit_label="", hits=None, current=True, page_index=0, page_text="1 / 3 쪽"):
-    view = {"width": PANEL_W, "height": PANEL_H, "big": big}
-    img = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), (DARK_DESK if dark else DESK) + (255,))
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=(DARK_DESK if dark else DESK))
+def draw_edit_bar(d, view, dark, active=None):
+    ink = DARK_INK if dark else INK
+    width = view["width"]
+    x = 8
+    for label in ("B", "I", "U", "색", "가-", "가+", "양쪽", "+문단", "문단−", "실행취소"):
+        w = 34
+        if label in ("양쪽", "+문단", "문단−", "실행취소"):
+            w = 52 if label == "실행취소" else 44
+        if x + w > width - 6:
+            break
+        fill = (DARK_ACCENT_SOFT if dark else ACCENT_SOFT) if label == active else (DARK_CARD if dark else CARD)
+        stroke = (DARK_ACCENT if dark else ACCENT) if label == active else (DARK_LINE if dark else LINE)
+        rect(d, (x, 52, x + w, 84), 8, fill, stroke, 1)
+        path = SERIF_BOLD if label == "B" else SERIF
+        text(d, (x + w / 2, 68), label, 12.5, ink, path, "mm")
+        x += w + 5
 
-    unit = 1.24 * (1.24 if big else 1.0)
-    built = build_page(data, view, unit)
-    top = 154 if query else 100
-    room = PANEL_H - top - 34
-    draw_doc(d, (10, top, PANEL_W - 20, room), built, dark, hits=query, current=current, page_index=page_index)
 
-    if query:
-        draw_search_bar(d, view, dark, query, hit_label)
-    draw_toolbar(d, view, dark,
-                 data.get("title") or "채용 공고문",
-                 page_text,
-                 "HWP · 문단 650개 · 그림 0개" if not big else "HWP · 글자 크게")
-    return img
+def draw_status(d, view, dark, status, page_label, y):
+    ink_sub = DARK_SUB if dark else SUB
+    text(d, (14, y), status, 11, ink_sub, SANS)
+    text(d, (view["width"] - 14, y), page_label, 11, ink_sub, SANS, "ra")
 
 
 def panel_home():
     img = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), DESK + (255,))
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=DESK)
-    text(d, (22, 40), "HWP 뷰어", 27, INK, SERIF_BOLD)
-    text(d, (22, 80), "한글 문서(.hwp · .hwpx)를 그대로 펼쳐 봅니다", 13, SUB, SANS)
-    rect(d, (22, 112, PANEL_W - 22, 164), 12, ACCENT)
-    text(d, (PANEL_W / 2, 138), "문서 열기", 15.5, (255, 255, 255), SANS_BOLD, "mm")
+    text(d, (22, 34), "HWP 뷰어", 27, INK, SERIF_BOLD)
+    text(d, (22, 72), "한글 문서(.hwp · .hwpx)를 그대로 펼쳐 보고 고칩니다", 12.5, SUB, SANS)
+    rect(d, (22, 104, PANEL_W * 0.58, 156), 12, ACCENT)
+    text(d, ((22 + PANEL_W * 0.58) / 2, 130), "문서 열기", 15.5, (255, 255, 255), SANS_BOLD, "mm")
+    rect(d, (PANEL_W * 0.60, 104, PANEL_W - 22, 156), 12, CARD, ACCENT, 1)
+    text(d, ((PANEL_W * 0.60 + PANEL_W - 22) / 2, 130), "새 문서", 15.5, INK, SANS_BOLD, "mm")
 
-    text(d, (24, 190), "최근 문서", 13, SUB, SANS)
-    items = [("근로복지공단 채용 공고문.hwp", "12월 8일 00:52"),
-             ("회칙(2027).hwp", "12월 8일 00:41"),
-             ("취업희망 신청서.hwp", "12월 7일 22:10"),
-             ("화성시 가족센터 공고.hwp", "12월 6일 20:15")]
-    y = 214
+    text(d, (24, 180), "최근 문서", 13, SUB, SANS)
+    items = [("회칙(2027).hwpx", "12월 8일 06:12 · HWPX"),
+             ("채용 공고문.hwp", "12월 8일 06:02 · HWP"),
+             ("취업희망 신청서.hwp", "12월 7일 22:10 · HWP"),
+             ("화성시 가족센터 공고.hwp", "12월 6일 20:15 · HWP")]
+    y = 204
     for name, when in items:
         rect(d, (18, y, PANEL_W - 18, y + 58), 12, CARD, LINE, 1)
-        text(d, (34, y + 16), name, 14, INK, SANS)
-        text(d, (34, y + 36), when, 11, SUB, SANS)
-        text(d, (PANEL_W - 40, y + 29), "×", 17, SUB, SANS, "mm")
+        text(d, (34, y + 14), name, 14, INK, SANS)
+        text(d, (34, y + 35), when, 11, SUB, SANS)
+        text(d, (PANEL_W - 40, y + 28), "×", 17, SUB, SANS, "mm")
         y += 66
-    text(d, (PANEL_W / 2, PANEL_H - 26), "표·그림·글자 크기까지 · 인터넷 없이 기기 안에서 읽습니다",
-         11, SUB, SANS, "mm")
+    text(d, (PANEL_W / 2, PANEL_H - 24), "읽기 · 편집 · 서식 · HWPX 저장 — 인터넷 없이 기기 안에서",
+         10.5, SUB, SANS, "mm")
+    return img
+
+
+def panel_document(data, page_index, title, file_name, status, page_label=None, dark=False, edit=False,
+                   selected=None, active=None, footnote=None, font_scale=1.0):
+    view = {"width": PANEL_W, "height": PANEL_H}
+    img = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), (DARK_DESK if dark else DESK) + (255,))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=(DARK_DESK if dark else DESK))
+    built = build_page(View(data, PANEL_W - 20, (PANEL_W - 20) / 420.0 * 1.45, font_scale))
+    if page_label is None:
+        page_label = "1 / %d 쪽" % len(built.pages)
+    top = 96
+    room = PANEL_H - top - (84 if footnote else 40)
+    draw_doc(d, built, (10, top, PANEL_W - 20, room), dark, page_index=page_index, selected=selected)
+    draw_top_bar(d, view, dark, title, file_name, mode=edit)
+    if edit:
+        draw_edit_bar(d, view, dark, active)
+    else:
+        draw_read_bar(d, view, dark, 0 if font_scale < 0.85 else 1)
+    draw_status(d, view, dark, status, page_label, PANEL_H - 20)
+    if footnote:
+        rect(d, (14, PANEL_H - 66, PANEL_W - 14, PANEL_H - 34), 9,
+             DARK_ACCENT_SOFT if dark else ACCENT_SOFT, DARK_ACCENT if dark else ACCENT, 1)
+        text(d, (PANEL_W / 2, PANEL_H - 50), footnote, 11.5,
+             DARK_ACCENT if dark else ACCENT, SANS, "mm")
+    return img
+
+
+def panel_save(data, saved_bytes):
+    """HWPX 로 저장 — 파일 이름을 넣고 저장한 뒤 결과를 보여 주는 화면."""
+    img = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), DESK + (255,))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=DESK)
+    view = {"width": PANEL_W, "height": PANEL_H}
+    built = build_page(View(data, PANEL_W - 20, (PANEL_W - 20) / 420.0 * 1.45))
+    draw_doc(d, built, (10, 96, PANEL_W - 20, PANEL_H - 132), False, page_index=0)
+    draw_top_bar(d, view, False, data.get("title") or "회칙(2027)", "회칙(2027).hwpx", mode=True)
+    draw_edit_bar(d, view, False, "HWPX저장")
+    # 어두운 판(뒤 화면 가리기) — 알파를 섞어 반투명하게
+    overlay = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), (0, 0, 0, 110))
+    img = Image.alpha_composite(img, overlay)
+    d = ImageDraw.Draw(img)
+    # 저장 대화상자
+    rect(d, (30, 250, PANEL_W - 30, 470), 16, CARD, LINE, 1)
+    text(d, (50, 274), "HWPX로 저장", 16, INK, SANS_BOLD)
+    text(d, (50, 304), "저장할 곳과 이름", 11.5, SUB, SANS)
+    rect(d, (50, 322, PANEL_W - 50, 360), 9, (250, 249, 245), LINE, 1)
+    text(d, (64, 341), "회칙(2027).hwpx", 13.5, INK, SANS, "lm")
+    text(d, (50, 372), "표준 HWPX(ZIP + XML) · 그림·표·서식 그대로", 10.5, SUB, SANS)
+    rect(d, (PANEL_W - 172, 404, PANEL_W - 110, 436), 9, (244, 242, 237), LINE, 1)
+    text(d, (PANEL_W - 141, 420), "취소", 13, INK, SANS, "mm")
+    rect(d, (PANEL_W - 104, 404, PANEL_W - 50, 436), 9, ACCENT)
+    text(d, (PANEL_W - 77, 420), "저장", 13, (255, 255, 255), SANS_BOLD, "mm")
+    # 결과
+    rect(d, (26, 520, PANEL_W - 26, 622), 12, CARD, ACCENT, 1)
+    text(d, (44, 540), "HWPX 로 저장했어요", 14.5, ACCENT, SANS_BOLD)
+    text(d, (44, 566), "회칙(2027).hwpx · %d KB" % max(1, saved_bytes // 1024), 12, INK, SANS)
+    text(d, (44, 590), "mimetype + header.xml + section0.xml + BinData", 10.5, SUB, SANS)
+    draw_status(d, view, False, "HWPX · 문단 %d개 · 표 %d개" % (
+        data.get("stats", {}).get("paras", 0), data.get("stats", {}).get("tables", 0)), "1 / 1 쪽", PANEL_H - 20)
     return img
 
 
 def caption(img, title, note):
-    out = Image.new("RGBA", (img.width, img.height + P(46)), (0, 0, 0, 0))
+    out = Image.new("RGBA", (img.width, img.height + P(48)), (0, 0, 0, 0))
     out.paste(img, (0, 0))
     d = ImageDraw.Draw(out)
     text(d, (P(4), img.height / K + 8), title, 14, INK, SANS_BOLD)
@@ -447,15 +673,28 @@ def caption(img, title, note):
 
 
 def main():
-    data = load_doc(os.path.join(HERE, "samples", "notice.hwp"))
+    rules = load_doc(os.path.join(HERE, "samples", "rules.hwpx"))
+    notice = load_doc(os.path.join(HERE, "samples", "notice.hwp"))
+    saved = save_hwpx(os.path.join(HERE, "samples", "rules.hwpx"), "/workspace/scratch/preview-rules.hwpx")
+    diff = rules.get("stats", {})
+
     frames = [
-        caption(panel_home(), "① 문서 열기", "최근 문서에서 바로 · .hwp / .hwpx"),
-        caption(panel_main(data, page_index=2, page_text="3 / 34 쪽"),
-                "② 본문 + 표", "Rust 가 읽은 문단·표를 종이처럼"),
-        caption(panel_main(data, query="채용", hit_label="6/23", page_index=1, page_text="2 / 34 쪽"),
-                "③ 검색", "'채용' 강조 · 다음 이동 (6/23)"),
-        caption(panel_main(data, dark=True, big=True, page_index=2, page_text="3 / 47 쪽"),
-                "④ 야간 모드 · 글자 크게", "다크 모드 · 작게/보통/크게"),
+        caption(panel_home(), "① 문서 열기 · 새 문서",
+                "최근 문서 · .hwp/.hwpx · 빈 문서 만들기"),
+        caption(panel_document(rules, 0, "회칙(2027)", "회칙(2027).hwpx",
+                               "HWPX · 문단 %d개 · 그림 %d개" % (diff.get("paras", 0), diff.get("images", 0)),
+                               None, footnote="머리말 표 · 줄간격 170% · 표 배경·테두리",
+                               font_scale=0.78),
+                "② 풀스펙 문서", "용지 여백 · 머리말 · 표 배경/선/세로정렬 · 글자색"),
+        caption(panel_document(notice, 1, "채용 공고문", "화성시가족센터 공고문.hwp",
+                               "HWP · 문단 %d개 · 표 %d개" % (
+                                   notice.get("stats", {}).get("paras", 0),
+                                   notice.get("stats", {}).get("tables", 0)),
+                               None, edit=True, active="B", font_scale=0.9,
+                               footnote="문단/표 칸 탭 → 글 고치기 · B I U 색 크기 정렬"),
+                "③ 편집 모드 + 서식 바", "탭해서 고르고 굵게·색·정렬 · 실행 취소"),
+        caption(panel_save(rules, saved), "④ HWPX로 저장",
+                "표준 .hwpx(ZIP+XML) · %d KB · 그림·표·서식 유지" % max(1, saved // 1024)),
     ]
     width = sum(frame.width for frame in frames) + P(GAP) * (len(frames) - 1)
     height = max(frame.height for frame in frames)
