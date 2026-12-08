@@ -663,7 +663,7 @@ def panel_document(data, page_index, title, file_name, status, page_label=None, 
     d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=(DARK_DESK if dark else DESK))
     built = build_page(View(data, PANEL_W - 20, (PANEL_W - 20) / 420.0 * 1.45, font_scale))
     if page_label is None:
-        page_label = "1 / %d 쪽" % len(built.pages)
+        page_label = "%d / %d 쪽" % (page_index + 1, len(built.pages))
     top = 96
     room = PANEL_H - top - (84 if footnote else 40)
     draw_doc(d, built, (10, top, PANEL_W - 20, room), dark, page_index=page_index, selected=selected)
