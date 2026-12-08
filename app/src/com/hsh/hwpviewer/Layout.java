@@ -200,6 +200,8 @@ public final class Layout {
     public final List<Box> footerBoxes = new ArrayList<>();
     public float headerHeight;
     public float footerHeight;
+    /** 본문이 시작하는 쪽 위에서의 y — 머리말이 앉을 자리를 비워 둡니다. */
+    public float bodyTop;
     private final Doc doc;
 
     public Layout(Doc doc, Metrics metrics) {
@@ -261,6 +263,7 @@ public final class Layout {
         if (footerHeight > 0f) {
             padBottom = Math.max(padBottom, footerHeight + 14f);
         }
+        bodyTop = padTop;
 
         Page page = new Page();
         page.height = pageHeight;
@@ -269,6 +272,11 @@ public final class Layout {
         for (Doc.Block block : doc.blocks) {
             if (block instanceof Doc.Para) {
                 Doc.Para para = (Doc.Para) block;
+                // 문서가 `쪽 나누기` 를 걸어 둔 문단은 새 쪽에서 시작합니다.
+                if (para.pageBreak && (!page.boxes.isEmpty() || y > 0f)) {
+                    page = addPage(page);
+                    y = 0f;
+                }
                 float before = hwp(para.spaceBefore);
                 if (before > 0f && y > 0f) {
                     y += before;
@@ -620,10 +628,11 @@ public final class Layout {
     /**
      * 바탕색 위에서 읽히는 글자색 — 진한 칸 배경에 검은 글자가 겹치면 안 보이므로
      * 배경이 어두울 때는 종이색 글자로 바꿉니다(한글도 그렇게 보여 줍니다).
+     * 회색 띠(#808080) 위의 검은 글자는 원본에서도 그대로 읽히므로 바꾸지 않습니다.
      */
     public static int inkOnFill(int ink, int fill) {
         int fillBright = brightness(fill);
-        if (fillBright >= 140) {
+        if (fillBright >= 110) {
             return ink;
         }
         if (brightness(ink) >= 150) {
@@ -858,7 +867,7 @@ public final class Layout {
                 if (box instanceof LineBox) {
                     Line line = ((LineBox) box).line;
                     if (line.path.equals(path) && offset >= line.start && offset <= line.end) {
-                        return page.top + box.y;
+                        return page.top + bodyTop + box.y;
                     }
                 } else if (box instanceof TableBox) {
                     TableBox table = (TableBox) box;
@@ -866,7 +875,7 @@ public final class Layout {
                         float y = table.y + cell.y + cell.padTop;
                         for (Line line : cell.lines) {
                             if (line.path.equals(path) && offset >= line.start && offset <= line.end) {
-                                return page.top + y;
+                                return page.top + bodyTop + y;
                             }
                             y += line.height;
                         }
@@ -876,7 +885,7 @@ public final class Layout {
                     float y = frame.y;
                     for (Line line : frame.lines) {
                         if (line.path.equals(path) && offset >= line.start && offset <= line.end) {
-                            return page.top + y;
+                            return page.top + bodyTop + y;
                         }
                         y += line.height;
                     }
@@ -895,7 +904,7 @@ public final class Layout {
             if (y < page.top || y > page.top + page.height) {
                 continue;
             }
-            float localY = y - page.top;
+            float localY = y - page.top - bodyTop;
             for (Box box : page.boxes) {
                 if (box instanceof LineBox) {
                     Line line = ((LineBox) box).line;

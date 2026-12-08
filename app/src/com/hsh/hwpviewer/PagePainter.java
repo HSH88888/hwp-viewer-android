@@ -56,9 +56,10 @@ public final class PagePainter {
         for (Layout.Box box : layout.footerBoxes) {
             drawBox(canvas, layout, box, dx, footerY, 0f, theme, paint, doc, bitmaps, hits, currentHit, selected);
         }
-        // 본문
+        // 본문 — 머리말이 앉을 자리(`bodyTop`) 아래부터 그립니다.
+        float bodyY = dy + layout.bodyTop;
         for (Layout.Box box : page.boxes) {
-            drawBox(canvas, layout, box, dx, dy, 0f, theme, paint, doc, bitmaps, hits, currentHit, selected);
+            drawBox(canvas, layout, box, dx, bodyY, 0f, theme, paint, doc, bitmaps, hits, currentHit, selected);
         }
         canvas.restore();
 

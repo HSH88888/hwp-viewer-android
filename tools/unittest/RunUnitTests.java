@@ -150,6 +150,17 @@ public class RunUnitTests {
         check("layout header inside page", layout.headerY() >= 0f
                 && layout.headerY() + layout.headerHeight <= layout.padTop + 20f,
                 layout.headerY() + " + " + layout.headerHeight);
+        // 머리말이 앉을 자리를 본문에 비워 두어야 합니다 — 본문 첫 줄이 머리말을 덮지 않게.
+        check("layout body below header", layout.bodyTop >= layout.headerHeight
+                && layout.headerY() + layout.headerHeight <= layout.bodyTop + 0.5f,
+                "bodyTop=" + layout.bodyTop + " headerY=" + layout.headerY() + " h=" + layout.headerHeight);
+        boolean aboveBody = false;
+        for (Layout.Page page : layout.pages) {
+            for (Layout.Box box : page.boxes) {
+                aboveBody |= box.y < 0f;
+            }
+        }
+        check("layout no box above body", !aboveBody, "");
         check("layout footer inside page", layout.footerY() + layout.footerHeight <= layout.pageHeight + 1f,
                 String.valueOf(layout.footerY() + layout.footerHeight));
 
@@ -221,6 +232,47 @@ public class RunUnitTests {
         }
         check("layout empty paragraph", all.size() == 2, String.valueOf(all.size()));
         check("layout text present", all.size() > 1 && all.get(1).text().contains("끝"), "");
+
+        // `쪽 나누기` 가 걸린 문단은 새 쪽에서 시작합니다(표지 다음 장).
+        Doc breakDoc = Doc.parse("{\"ok\":true,\"handle\":1,\"format\":\"hwp\",\"blocks\":["
+                + "{\"type\":\"p\",\"path\":\"b0\",\"align\":\"center\",\"ls\":170,\"size\":11,"
+                + "\"runs\":[{\"t\":\"표지\",\"size\":11,\"bold\":false}]},"
+                + "{\"type\":\"p\",\"path\":\"b1\",\"align\":\"center\",\"ls\":170,\"size\":17,\"pb\":true,"
+                + "\"runs\":[{\"t\":\"< 제1장 총 칙 >\",\"size\":17,\"bold\":false}]}]}");
+        Layout breakLayout = buildLayout(breakDoc, 200f, 260f);
+        check("page break splits pages", breakLayout.pages.size() == 2,
+                String.valueOf(breakLayout.pages.size()));
+        boolean coverOnly = breakLayout.pages.get(0).boxes.size() == 1;
+        check("page break keeps cover alone", coverOnly,
+                String.valueOf(breakLayout.pages.get(0).boxes.size()));
+        boolean chapterFirst = false;
+        if (breakLayout.pages.size() == 2) {
+            Layout.Page second = breakLayout.pages.get(1);
+            chapterFirst = !second.boxes.isEmpty() && second.boxes.get(0) instanceof Layout.LineBox
+                    && "b1".equals(((Layout.LineBox) second.boxes.get(0)).line.path);
+        }
+        check("page break starts chapter", chapterFirst, "");
+        // 첫 문단에 걸린 쪽 나누기는 빈 쪽을 만들지 않습니다.
+        Doc firstBreak = Doc.parse("{\"ok\":true,\"blocks\":[{\"type\":\"p\",\"path\":\"b0\",\"pb\":true,"
+                + "\"size\":11,\"runs\":[{\"t\":\"첫 문단\",\"size\":11}]}]}");
+        check("page break first page kept", buildLayout(firstBreak, 200f, 260f).pages.size() == 1, "");
+
+        // 채우기 없는 칸(fill 없음)은 배경을 칠하지 않습니다 — 종이색 그대로.
+        Doc plainDoc = Doc.parse("{\"ok\":true,\"blocks\":[{\"type\":\"table\",\"path\":\"b0\",\"rows\":1,"
+                + "\"cols\":1,\"colw\":[1000],\"cells\":[{\"path\":\"b0:c0,0\",\"r\":0,\"c\":0,\"rs\":1,\"cs\":1,"
+                + "\"w\":1000,\"style\":{\"fill\":null,\"valign\":\"top\",\"pad\":[0,0,0,0],"
+                + "\"borders\":[{\"k\":1,\"w\":0.1,\"c\":\"#000000\"}]},"
+                + "\"blocks\":[{\"type\":\"p\",\"path\":\"b0:c0,0:b0\",\"size\":11,\"runs\":[{\"t\":\"회칙\",\"size\":11}]}]}]}]}");
+        Layout plainLayout = buildLayout(plainDoc, 200f, 260f);
+        Layout.CellBox plainCell = null;
+        for (Layout.Page page : plainLayout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.TableBox) {
+                    plainCell = ((Layout.TableBox) box).cells.get(0);
+                }
+            }
+        }
+        check("cell without fill stays empty", plainCell != null && plainCell.cell.style.fill == null, "");
 
         // 글자 크기를 키우면 줄 수가 늘어납니다
         Layout bigger = buildLayout(longDoc, 200f, 200f);
@@ -331,7 +383,10 @@ public class RunUnitTests {
                 String.valueOf(fixedLines.get(0).height));
 
         // 진한 칸 배경 위 글자는 밝게 바꿉니다.
-        check("ink on dark fill", Layout.inkOnFill(0xFF000000, 0xFF808080) == 0xFFF6F5F0,
+        check("ink on dark fill", Layout.inkOnFill(0xFF000000, 0xFF404040) == 0xFFF6F5F0,
+                Integer.toHexString(Layout.inkOnFill(0xFF000000, 0xFF404040)));
+        // 회색 띠(#808080) 위 글자는 한글도 검게 그립니다.
+        check("ink on gray band", Layout.inkOnFill(0xFF000000, 0xFF808080) == 0xFF000000,
                 Integer.toHexString(Layout.inkOnFill(0xFF000000, 0xFF808080)));
         check("ink on light fill", Layout.inkOnFill(0xFF000000, 0xFFFFFFFF) == 0xFF000000, "");
         check("ink already light", Layout.inkOnFill(0xFFFFFFFF, 0xFF202020) == 0xFFFFFFFF, "");

@@ -1,4 +1,4 @@
-# HWP 뷰어 · 에디터 v1.1.1
+# HWP 뷰어 · 에디터 v1.1.2
 
 안드로이드 **한글 문서 뷰어 + 에디터** `com.hsh.hwpviewer`.
 `.hwp`(HWP 5.0)와 `.hwpx`(HWPX)를 **인터넷 없이 기기 안에서** 열어 종이처럼 펼쳐 읽고,
@@ -23,6 +23,25 @@
  │                직접 구현: FAT/MiniFAT, ZIP 읽기·쓰기, XML, BMP, CRC32       │
  └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+## v1.1.2 에서 고친 것
+
+한글 뷰어(47262·47264)와 v1.1.1 화면(47266·47268)을 나란히 놓고 잡은 세 가지입니다.
+
+**머리말이 본문을 덮던 문제**
+- 본문은 쪽 위(`padTop`)가 아니라 **0** 에서 그려지고 있었습니다 — 머리말 띠 자리에 표지와 본문 첫 줄이 올라탔습니다.
+- 이제 본문은 `bodyTop`(머리말 높이 + 여백) 아래에서 시작하고, 화면·PDF·탭 위치·검색 이동이 모두 같은 기준을 씁니다.
+- 머리말 띠의 회색 배경도 원본대로 나옵니다(아래 항목).
+
+**표지 쪽 나눔**
+- `PARA_HEADER` 의 12번째 바이트(단 나누기 종류)를 읽어 **쪽 나누기(0x04)** 를 살렸습니다(`"pb": true`). HWPX 는 `pageBreak="1"`.
+- 회칙(2027).hwp 는 `< 제1장  총 칙 >` 등 5개 문단에 쪽 나누기가 걸려 있어, 표지는 1쪽에만 남고 제1장은 2쪽부터 시작합니다.
+
+**표 칸 배경 — 테두리/배경 아이디가 1부터 시작**
+- `LIST_HEADER` 의 `borderFillId` 는 **1부터** 세는데 0부터 세고 있어 모든 칸이 한 칸씩 밀려 있었습니다.
+  (그래서 `회칙` 칸은 채우기 없는 흰 칸인데도 회색 `#808080` 으로 칠해졌고, 머리말 띠는 회색을 잃었습니다.)
+- 이제 표지 칸은 **흰 바탕 + 검은 글자**, 머리말·꼬리말 띠는 회색에 검은 글자 — 인쇄본과 같습니다.
+- 채우기 종류는 0번 비트(단색)만 봅니다. `fillType == 0`(채우기 없음)이면 배경을 칠하지 않습니다.
 
 ## v1.1.1 에서 고친 것
 
@@ -109,7 +128,7 @@ rust/hwp-core/src/           파서·편집·저장
   lib.rs(구조·JSON) · hwp.rs · hwpx.rs · edit.rs · hwpx_write.rs
   style.rs(색·선·글꼴) · zipwrite.rs(ZIP 쓰기) · cfb.rs · zip.rs · xml.rs · bmp.rs
 rust/hwp-jni/src/lib.rs      JNI 다리 (열기·그림·편집·실행취소·저장)
-rust/hwp-core/tests/         실제 문서 시험 26개
+rust/hwp-core/tests/         실제 문서 시험 28개
 tools/jnitest/               JNI 경계 시험 38개 (호스트 JVM + .so)
 tools/unittest/              JSON·구조·서식·배치·정렬·탭·검색 시험 86개 (순수 Java)
 tools/preview.py             미리보기 4컷 (진짜 코어 결과로 그림)
@@ -122,13 +141,13 @@ build.sh                     aapt2 → javac → d8 → pack → zipalign → ap
 ## 빌드·검증
 
 ```sh
-sh build.sh              # → dist/hwp-viewer-1.1.1.apk  (Rust + 앱 + 릴리스 서명)
+sh build.sh              # → dist/hwp-viewer-1.1.2.apk  (Rust + 앱 + 릴리스 서명)
 sh build.sh --no-rust    # 앱만 다시
 sh tools/verify_all.sh   # Rust 34 · JNI 35 · Java 86 · APK 확인
-python3 tools/preview.py # → downloads/hwp-viewer-1.1.1-preview.png
+python3 tools/preview.py # → downloads/hwp-viewer-1.1.2-preview.png
 ```
 
-서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 3`, `versionName 1.1.1`,
+서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 4`, `versionName 1.1.2`,
 minSdk 30 / targetSdk 34, `arm64-v8a`.
 APK 는 `resources.arsc` 를 **비압축(ZIP_STORED)** 으로 넣고 `zipalign -f 4` 하므로 Android 11+ 에 설치됩니다.
 

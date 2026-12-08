@@ -1,4 +1,4 @@
-//! 순수 Rust HWP·HWPX 파서·서식·편집·저장 코어 (v1.1.1).
+//! 순수 Rust HWP·HWPX 파서·서식·편집·저장 코어 (v1.1.2).
 //!
 //! 두 형식을 같은 구조(`Doc`)로 뽑아 내고, 그 구조를 고쳐 표준 `.hwpx` 로 다시 씁니다.
 //!
@@ -314,11 +314,13 @@ impl CellStyle {
 pub struct Para {
     pub runs: Vec<Run>,
     pub style: ParaStyle,
+    /// 이 문단 앞에서 쪽을 나눕니다(한글의 `쪽 나누기`).
+    pub page_break: bool,
 }
 
 impl Para {
     pub fn new(style: ParaStyle) -> Para {
-        Para { runs: Vec::new(), style }
+        Para { runs: Vec::new(), style, page_break: false }
     }
 
     pub fn text(&self) -> String {
@@ -856,6 +858,9 @@ fn para_json(p: &Para, path: &str, out: &mut String) {
     out.push_str(&format!(",\"ls\":{}", num(p.style.line_spacing)));
     if p.style.line_fixed {
         out.push_str(",\"lsf\":true");
+    }
+    if p.page_break {
+        out.push_str(",\"pb\":true");
     }
     out.push_str(&format!(",\"size\":{},", num(p.size())));
     out.push_str("\"runs\":[");

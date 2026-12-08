@@ -177,6 +177,66 @@ fn hwp_frames_and_headers() {
     assert!(!doc.blocks.is_empty());
 }
 
+/// 테두리/배경 아이디는 1부터 시작합니다 — 어긋나면 채우기 없는 칸이 회색으로 칠해집니다.
+#[test]
+fn hwp_border_fill_uses_one_based_ids() {
+    let doc = open(&sample("rules.hwp")).expect("여는 데 실패");
+    // 표지 표의 `회칙` 칸은 채우기 없음 → 흰 종이 그대로.
+    let cover = tables(&doc)
+        .into_iter()
+        .find(|t| t.cells.iter().any(|c| c.text().contains("회칙")))
+        .expect("표지 표를 찾지 못했어요");
+    for cell in &cover.cells {
+        assert!(
+            cell.style.fill.is_none(),
+            "{} 칸에 채우기가 생겼어요: {:?}",
+            cell.text(),
+            cell.style.fill.map(hwp_core::style::hex)
+        );
+    }
+    // 머리말 띠는 회색(#808080) — 원본 인쇄물과 같습니다.
+    let mut header_fill = None;
+    for block in &doc.header {
+        if let Block::Table(t) = block {
+            for cell in &t.cells {
+                if cell.style.fill.is_some() {
+                    header_fill = cell.style.fill;
+                }
+            }
+        }
+    }
+    assert_eq!(header_fill, Some(0x808080), "머리말 띠 색 {header_fill:?}");
+}
+
+/// `쪽 나누기` — 표지는 1쪽에만, 제1장은 2쪽부터.
+#[test]
+fn hwp_page_break_before_chapter() {
+    let doc = open(&sample("rules.hwp")).expect("여는 데 실패");
+    let mut table_at = None;
+    let mut chapter_at = None;
+    for (index, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::Table(t) if t.cells.iter().any(|c| c.text().contains("회칙")) => {
+                table_at = Some(index)
+            }
+            Block::P(p) if p.text().contains("제1장") => {
+                chapter_at = Some(index);
+                assert!(p.page_break, "제1장 문단에 쪽 나누기가 없어요");
+            }
+            _ => {}
+        }
+    }
+    let table_at = table_at.expect("표지를 찾지 못했어요");
+    let chapter_at = chapter_at.expect("제1장을 찾지 못했어요");
+    assert!(table_at < chapter_at, "표지 {table_at} 뒤에 제1장 {chapter_at}");
+
+    let hwpx = open(&sample("rules.hwpx")).expect("여는 데 실패");
+    assert!(
+        hwpx.blocks.iter().any(|b| matches!(b, Block::P(p) if p.text().contains("제1장") && p.page_break)),
+        "HWPX 에서 쪽 나누기를 읽지 못했어요"
+    );
+}
+
 #[test]
 fn hwpx_rules_text() {
     let doc = open(&sample("rules.hwpx")).expect("여는 데 실패");
@@ -602,12 +662,12 @@ fn hwp_line_spacing_uses_para_shape_value() {
 
 #[test]
 fn hwp_border_fill_colors_and_shade() {
-    // 테두리 색은 검정, 회칙 표의 오른쪽 칸만 회색(#808080) 바탕입니다.
+    // 테두리 색은 검정, 표지 칸은 채우기 없음(흰 종이) — 회색은 머리말·꼬리말 띠뿐입니다.
     let doc = open(&sample("rules.hwp")).expect("여는 데 실패");
-    let table = match doc.blocks.first() {
-        Some(Block::Table(t)) => t,
-        _ => panic!("첫 블록이 표가 아닙니다"),
-    };
+    let table = tables(&doc)
+        .into_iter()
+        .find(|t| t.cells.iter().any(|c| c.text().contains("회칙")))
+        .expect("표지 표를 찾지 못했어요");
     let left = table.cell(0, 0).expect("0,0 칸");
     assert_eq!(left.style.fill, None, "왼쪽 칸에 배경이 생겼어요");
     for border in &left.style.borders {
@@ -616,5 +676,5 @@ fn hwp_border_fill_colors_and_shade() {
         }
     }
     let right = table.cell(0, 1).expect("0,1 칸");
-    assert_eq!(right.style.fill, Some(0x808080), "회칙 칸 배경색이 다릅니다");
+    assert_eq!(right.style.fill, None, "회칙 칸은 채우기가 없어야 합니다(흰 바탕)");
 }

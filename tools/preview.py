@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""미리보기 (v1.1.1) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
+"""미리보기 (v1.1.2) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
 색·치수·문구를 그대로 옮겨 그린 목업입니다.
 
 문서 본문은 **진짜 Rust 코어가 뽑은 결과**(`cargo run --example dump -- --json`)로 그리고,
 배치 규칙(용지 여백·줄 간격·표 칸 여백·열 폭)은 Layout.java 와 같은 숫자를 씁니다.
 
-    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.1-preview.png
+    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.2-preview.png
 """
 import json
 import os
@@ -15,7 +15,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.1-preview.png")
+OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.2-preview.png")
 SANS = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf"
 SERIF = "/usr/share/fonts/pickle-hwp/NotoSerifCJKkr-Regular.otf"
 # 굵은 글꼴 파일이 따로 없어 같은 글꼴로 그립니다(모양은 같고 굵기만 다름).
@@ -85,7 +85,7 @@ def ink_on_fill(ink, fill):
     """진한 칸 배경 위에서는 글자를 밝게 — PagePainter.inkOnFill 과 같은 규칙."""
     if fill is None:
         return ink
-    if brightness(fill) >= 140 or brightness(ink) >= 150:
+    if brightness(fill) >= 110 or brightness(ink) >= 150:
         return ink
     return (246, 245, 240)
 
@@ -378,6 +378,9 @@ def build_page(view):
 
     for block in view.doc.get("blocks", []):
         if block.get("type") == "p":
+            # 문서가 `쪽 나누기` 를 걸어 둔 문단은 새 쪽에서 시작합니다.
+            if block.get("pb") and (items or y > 0):
+                new_page()
             y += view.hwp(block.get("sb", 0))
             lines, indent, align = wrap_para(view, block, view.content)
             for index, (segs, line_width, height) in enumerate(lines):
@@ -759,19 +762,22 @@ def main():
     stats = rules_hwp.get("stats", {})
 
     frames = [
-        caption(panel_home(), "① 문서 열기 · 새 문서",
-                "최근 문서 · .hwp/.hwpx · 새 파랑 ㅎ HWP 아이콘"),
         caption(panel_document(rules_hwp, 0, "회칙(2027)", "회칙(2027).hwp",
                                "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
-                               None, footnote="표 칸 배경 위 글자는 밝게 — 대비 확보",
+                               None, footnote="머리말 띠 아래로 본문 — 겹치지 않음",
                                font_scale=0.78),
-                "② 회칙(2027) 표지", "HWP 5.0 그대로 · 표·머리말·꼬리말 · 표 칸 대비"),
+                "① 1쪽 — 표지만", "표지 표만 놓임 · 회칙 칸 흰 바탕 · 머리말 겹침 없음"),
         caption(panel_document(rules_hwp, 1, "회칙(2027)", "회칙(2027).hwp",
                                "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
-                               None, footnote="양쪽 정렬은 이어지는 줄만 · 줄 간격 170%",
+                               None, footnote="쪽 나누기 — 제1장은 2쪽부터",
                                font_scale=0.8),
-                "③ 양쪽 정렬·줄 간격 수정", "마지막 줄은 왼쪽 정렬 · 본문 글자 크기 정상"),
-        caption(panel_icon(), "④ 새 아이콘 (1안)", "파랑 ㅎ HWP · mdpi 48 ~ xxxhdpi 192"),
+                "② 2쪽 — 제1장 총칙", "첫 줄부터 머리말과 겹치지 않음 · 본문은 머리말 아래"),
+        caption(panel_document(rules_hwp, 1, "회칙(2027)", "회칙(2027).hwp",
+                               "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
+                               None, footnote="회색 띠 위 글자는 검게 — 원본과 같게",
+                               font_scale=0.62),
+                "③ 머리말·꼬리말 띠", "테두리/배경 아이디를 1부터 세어 칸 색이 제자리로"),
+        caption(panel_icon(), "④ 앱 아이콘", "파랑 ㅎ HWP · mdpi 48 ~ xxxhdpi 192"),
     ]
     width = sum(frame.width for frame in frames) + P(GAP) * (len(frames) - 1)
     height = max(frame.height for frame in frames)

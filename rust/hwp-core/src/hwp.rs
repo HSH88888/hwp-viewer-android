@@ -136,7 +136,12 @@ impl DocInfo {
     }
 
     fn cell_style(&self, id: usize) -> CellStyle {
-        self.border_fills.get(id).cloned().unwrap_or_default()
+        // 문서 안의 테두리/배경 아이디는 1부터 시작합니다(1 = 첫 레코드).
+        // 0 은 "지정 없음" 이므로 기본 모양을 씁니다.
+        if id == 0 {
+            return CellStyle::default();
+        }
+        self.border_fills.get(id - 1).cloned().unwrap_or_default()
     }
 
     fn default_char(&self) -> CharStyle {
@@ -216,6 +221,7 @@ pub fn parse(data: &[u8]) -> Result<Doc> {
                 TAG_PARA_HEADER => {
                     let (para, mut extra, next) =
                         parse_paragraph(&records, i, &mut context, &mut doc);
+                    // 빈 문단은 지면에 흘리지 않습니다(표 칸·글상자만 한 줄로 남깁니다).
                     if !para.is_empty() {
                         doc.blocks.push(Block::P(para));
                     }
@@ -372,9 +378,11 @@ fn read_border_fill(payload: &[u8]) -> CellStyle {
             color: style::colorref_rgb(u32_at(payload, at + 2)),
         };
     }
-    // 채우기는 테두리 다음(32바이트 자리)부터 — 종류가 0 이 아니면 단색 채우기입니다.
+    // 채우기는 테두리 다음(32바이트 자리)부터 — 채우기 종류의 0번 비트(1)가
+    // 서 있으면 단색 채우기이고, 그 뒤에 배경색·무늬색·무늬 종류가 붙습니다.
+    // 0(채우기 없음)이면 배경을 칠하지 않습니다(흰 종이가 그대로 보입니다).
     let fill_type = u32_at(payload, 32);
-    if fill_type & 0x03 != 0 {
+    if fill_type & 0x01 != 0 {
         style.fill = Some(style::colorref_rgb(u32_at(payload, 36)));
     }
     style
@@ -400,6 +408,9 @@ fn parse_paragraph(
     let shape_id = u16_at(header.payload, 8) as usize;
     let style = ctx.info.para_style(shape_id);
     let mut para = Para::new(style);
+    // 문단 헤더의 12번째 바이트는 단 나누기 종류입니다(표 59).
+    // 0x01 구역 · 0x02 다단 · 0x04 쪽 · 0x08 단 — 쪽 나누기만 지면에 반영합니다.
+    para.page_break = header.payload.get(11).copied().unwrap_or(0) & 0x04 != 0;
     let mut builder = TextBuilder::default();
     let mut shapes: Vec<(u32, CharStyle)> = Vec::new();
     let mut extra: Vec<Block> = Vec::new();
@@ -545,6 +556,9 @@ fn parse_paragraph(
 
     if !builder.is_empty() {
         para.runs = builder.runs(&shapes, &ctx.default);
+    } else if let Some((_, style)) = shapes.first() {
+        // 빈 문단도 한 줄을 차지합니다 — 글자 크기만이라도 들고 있어야 줄 높이를 압니다.
+        para.runs.push(Run { text: String::new(), style: style.clone() });
     }
     (para, extra, i)
 }

@@ -471,11 +471,14 @@ fn parse_paragraph(
     let node = tree.node(index);
     let para_id = node.attr_u32("paraPrIDRef").unwrap_or(0);
     let mut para = Para::new(context.styles.para_style(para_id));
+    // HWPX 문단의 pageBreak="1" — 이 문단 앞에서 쪽을 나뉩니다.
+    para.page_break = matches!(node.attr("pageBreak"), Some("1"));
     let mut style = context.styles.default_char.clone();
     let mut pending: Vec<Block> = Vec::new();
 
     collect_inline(tree, index, context, &mut para, &mut style, &mut pending, depth, doc);
 
+    // 빈 문단은 지면에 흘리지 않습니다(표 칸·글상자만 한 줄로 남깁니다).
     if !para.is_empty() {
         out.push(Block::P(para));
     }
