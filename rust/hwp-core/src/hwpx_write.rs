@@ -418,11 +418,17 @@ impl<'a> Writer<'a> {
     }
 
     fn open_p(&mut self, style: &ParaStyle) {
+        self.open_p_page(style, false);
+    }
+
+    /// 문단을 엽니다 — 문서가 쪽 나누기를 걸어 둔 문단은 `pageBreak="1"` 로 적어 둡니다.
+    fn open_p_page(&mut self, style: &ParaStyle, page_break: bool) {
         let para_id = self.tables.para_of(style);
         let id = self.id();
         let _ = write!(
             self.out,
-            "<hp:p id=\"{id}\" paraPrIDRef=\"{para_id}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\">"
+            "<hp:p id=\"{id}\" paraPrIDRef=\"{para_id}\" styleIDRef=\"0\" pageBreak=\"{}\" columnBreak=\"0\" merged=\"0\">",
+            if page_break { 1 } else { 0 }
         );
     }
 
@@ -430,7 +436,7 @@ impl<'a> Writer<'a> {
         for block in blocks {
             match block {
                 Block::P(para) => {
-                    self.open_p(&para.style);
+                    self.open_p_page(&para.style, para.page_break);
                     if para.runs.is_empty() {
                         let char_id = self.tables.char_of(&CharStyle::plain(para.size()));
                         let _ = write!(self.out, "<hp:run charPrIDRef=\"{char_id}\"><hp:t/></hp:run>");

@@ -569,6 +569,21 @@ fn edit_then_save_hwpx_and_reopen() {
 }
 
 #[test]
+fn page_break_survives_hwpx_save() {
+    // 회칙(2027).hwp 를 고쳐 HWPX 로 저장해도 쪽 나누기는 남아야 합니다.
+    let mut doc = open(&sample("rules.hwp")).expect("여는 데 실패");
+    let saved = hwpx_write::write(&mut doc, None).expect("저장");
+    let again = open(&saved).expect("저장본을 다시 열지 못했어요");
+    assert!(
+        again
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::P(p) if p.text().contains("제1장") && p.page_break)),
+        "저장본에서 쪽 나누기가 사라졌어요"
+    );
+}
+
+#[test]
 fn save_hwpx_from_hwp_converts() {
     let original = sample("notice.hwp");
     let mut doc = open(&original).expect("여는 데 실패");

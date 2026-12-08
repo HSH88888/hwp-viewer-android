@@ -128,7 +128,7 @@ rust/hwp-core/src/           파서·편집·저장
   lib.rs(구조·JSON) · hwp.rs · hwpx.rs · edit.rs · hwpx_write.rs
   style.rs(색·선·글꼴) · zipwrite.rs(ZIP 쓰기) · cfb.rs · zip.rs · xml.rs · bmp.rs
 rust/hwp-jni/src/lib.rs      JNI 다리 (열기·그림·편집·실행취소·저장)
-rust/hwp-core/tests/         실제 문서 시험 28개
+rust/hwp-core/tests/         실제 문서 시험 29개
 tools/jnitest/               JNI 경계 시험 38개 (호스트 JVM + .so)
 tools/unittest/              JSON·구조·서식·배치·정렬·탭·검색 시험 86개 (순수 Java)
 tools/preview.py             미리보기 4컷 (진짜 코어 결과로 그림)
