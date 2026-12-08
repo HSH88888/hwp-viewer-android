@@ -571,3 +571,50 @@ fn cell_edit_then_save_keeps_table_shape() {
     let first = sheet.cell(0, 0).expect("0,0 칸");
     assert!(first.text().contains("번호"), "칸 글: {first:?}");
 }
+
+#[test]
+fn hwp_line_spacing_uses_para_shape_value() {
+    // 회칙(2027).hwp 는 줄 간격 170% — PARA_SHAPE 24번 자리 값 그대로여야 합니다.
+    // (예전에는 다른 자리를 읽어 300% 로 부풀려 줄 사이가 크게 벌어졌습니다.)
+    let doc = open(&sample("rules.hwp")).expect("여는 데 실패");
+    let mut spacings = std::collections::HashSet::new();
+    let mut fixed = 0;
+    for para in paras(&doc) {
+        if (para.style.line_spacing - 170.0).abs() < 0.5 {
+            spacings.insert(170);
+        }
+        if (para.style.line_spacing - 150.0).abs() < 0.5 {
+            spacings.insert(150);
+        }
+        if para.style.line_spacing > 600.0 {
+            fixed += 1;
+        }
+        assert!(!para.style.line_fixed, "백분율 문서인데 고정값으로 읽혔어요");
+        assert!(
+            para.style.line_spacing <= 300.0,
+            "줄 간격이 너무 큽니다: {}",
+            para.style.line_spacing
+        );
+    }
+    assert!(spacings.contains(&170), "170% 문단이 없어요: {spacings:?}");
+    assert_eq!(fixed, 0);
+}
+
+#[test]
+fn hwp_border_fill_colors_and_shade() {
+    // 테두리 색은 검정, 회칙 표의 오른쪽 칸만 회색(#808080) 바탕입니다.
+    let doc = open(&sample("rules.hwp")).expect("여는 데 실패");
+    let table = match doc.blocks.first() {
+        Some(Block::Table(t)) => t,
+        _ => panic!("첫 블록이 표가 아닙니다"),
+    };
+    let left = table.cell(0, 0).expect("0,0 칸");
+    assert_eq!(left.style.fill, None, "왼쪽 칸에 배경이 생겼어요");
+    for border in &left.style.borders {
+        if border.shown() {
+            assert_eq!(border.color, 0x000000, "테두리 색이 검정이 아닙니다");
+        }
+    }
+    let right = table.cell(0, 1).expect("0,1 칸");
+    assert_eq!(right.style.fill, Some(0x808080), "회칙 칸 배경색이 다릅니다");
+}

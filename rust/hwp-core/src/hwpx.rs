@@ -338,8 +338,9 @@ fn read_para_pr(tree: &Tree, node: &xml::Node) -> ParaStyle {
                 style.line_spacing = if kind == "PERCENT" {
                     value.clamp(50.0, 400.0)
                 } else {
-                    // 고정값(HWPUNIT)은 글자 크기 기준 %로 어림합니다.
-                    (value / 200.0).clamp(80.0, 300.0)
+                    // 고정값은 HWPUNIT 그대로 두고 표시만 따로 합니다.
+                    style.line_fixed = true;
+                    value.clamp(100.0, 20000.0)
                 };
             }
             _ => {}

@@ -35,6 +35,7 @@ public class RunUnitTests {
         jsonTests();
         docTests();
         layoutTests();
+        justifyTests();
         styleTests();
         hitTests();
         searchTests();
@@ -282,6 +283,65 @@ public class RunUnitTests {
                 + "{\"type\":\"p\",\"path\":\"b0\",\"align\":\"justify\",\"ls\":" + spacing + ",\"runs\":[{\"t\":\""
                 + repeat("가나다라마바사아자차카타파하", 12)
                 + "\",\"size\":10.0,\"bold\":false}]}]}";
+    }
+
+    /** 양쪽 정렬·줄 간격·글자 크기 — 한글처럼 보이게 고친 규칙. */
+    static void justifyTests() {
+        String body = "본회는 서산천수만마라톤동호회라 칭하며 영문으로 Seasan Chunsuman Marathon Club 이라 하고 "
+                + "마라톤을 통하여 건강한 삶을 추구하며 회원 상호간의 친목과 화합을 도모한다";
+        Doc doc = Doc.parse(justifyJson(body, 170, false));
+        Layout layout = buildLayout(doc, 200f, 400f);
+        Doc.Para para = (Doc.Para) doc.blocks.get(0);
+        List<Layout.Line> lines = layout.wrapParagraph(para, layout.contentWidth());
+        check("justify wrapped", lines.size() >= 3, String.valueOf(lines.size()));
+        boolean filled = true;
+        for (int i = 0; i < lines.size() - 1; i++) {
+            filled &= Math.abs(lines.get(i).width - layout.contentWidth()) < 1f;
+        }
+        check("justify fills wrapped lines", filled, lines.isEmpty() ? "" : lines.get(0).width + "");
+        check("justify leaves last line", lines.get(lines.size() - 1).width < layout.contentWidth() - 2f,
+                String.valueOf(lines.get(lines.size() - 1).width));
+
+        // 한 줄짜리 문단은 늘리지 않습니다.
+        Doc shortDoc = Doc.parse(justifyJson("1. 각종 마라톤대회 참가", 170, false));
+        Layout shortLayout = buildLayout(shortDoc, 200f, 400f);
+        Doc.Para shortPara = (Doc.Para) shortDoc.blocks.get(0);
+        List<Layout.Line> shortLines = shortLayout.wrapParagraph(shortPara, shortLayout.contentWidth());
+        check("justify single line kept", shortLines.size() == 1
+                && shortLines.get(0).width < shortLayout.contentWidth() - 2f,
+                String.valueOf(shortLines.get(0).width));
+
+        // 글자 크기는 화면 px 로 — pt(11)가 아니라 11 * unitPerPt.
+        Layout tall = new Layout(doc, new FakeMetrics());
+        tall.unitPerPt = 2f;
+        tall.fontScale = 1f;
+        List<Layout.Line> tallLines = tall.wrapParagraph(para, 400f);
+        check("seg size in px", Math.abs(tallLines.get(0).segs.get(0).size - 22f) < 0.01f,
+                String.valueOf(tallLines.get(0).segs.get(0).size));
+
+        // 줄 높이 = 글자 크기 × 줄 간격 %.
+        check("line height percent", Math.abs(lines.get(0).height - 11f * 1.7f) < 0.01f,
+                String.valueOf(lines.get(0).height));
+        // 고정값(HWPUNIT)은 그 값을 그대로 씁니다(12pt = 1200).
+        Doc fixedDoc = Doc.parse(justifyJson("고정 줄 간격", 1200, true));
+        Layout fixedLayout = buildLayout(fixedDoc, 200f, 400f);
+        List<Layout.Line> fixedLines = fixedLayout.wrapParagraph((Doc.Para) fixedDoc.blocks.get(0),
+                fixedLayout.contentWidth());
+        check("line height fixed", Math.abs(fixedLines.get(0).height - 12f) < 0.01f,
+                String.valueOf(fixedLines.get(0).height));
+
+        // 진한 칸 배경 위 글자는 밝게 바꿉니다.
+        check("ink on dark fill", Layout.inkOnFill(0xFF000000, 0xFF808080) == 0xFFF6F5F0,
+                Integer.toHexString(Layout.inkOnFill(0xFF000000, 0xFF808080)));
+        check("ink on light fill", Layout.inkOnFill(0xFF000000, 0xFFFFFFFF) == 0xFF000000, "");
+        check("ink already light", Layout.inkOnFill(0xFFFFFFFF, 0xFF202020) == 0xFFFFFFFF, "");
+    }
+
+    static String justifyJson(String text, int spacing, boolean fixed) {
+        return "{\"ok\":true,\"blocks\":[{\"type\":\"p\",\"path\":\"b0\",\"align\":\"justify\",\"ls\":"
+                + spacing + (fixed ? ",\"lsf\":true" : "") + ",\"size\":11,\"runs\":[{\"t\":\"" + text
+                + "\",\"size\":11,\"bold\":false,\"italic\":false,\"under\":false,\"strike\":false,"
+                + "\"color\":\"#000000\",\"sans\":false,\"pg\":false}]}]}";
     }
 
     static void styleTests() {

@@ -342,18 +342,16 @@ fn read_para_shape(payload: &[u8]) -> ParaStyle {
         space_before: i32_at(payload, 16) as f32,
         space_after: i32_at(payload, 20) as f32,
         line_spacing: 160.0,
+        line_fixed: false,
     };
-    // 5.0.2.5 이상은 48번 자리에 줄 간격이 따로 있습니다.
-    let newer = u32_at(payload, 48);
-    let older = u32_at(payload, 24);
-    let raw = if payload.len() >= 52 && newer > 0 { newer } else { older };
-    if raw > 0 {
-        // 600 이하면 %(100~600), 그보다 크면 고정값(HWPUNIT)이라 %로 어림합니다.
-        style.line_spacing = if raw <= 600 {
-            raw as f32
-        } else {
-            (raw as f32 / 200.0).clamp(80.0, 300.0)
-        };
+    // 줄 간격은 PARA_SHAPE 의 24번 자리(UINT32) 하나입니다.
+    // 600 이하면 %(백분율), 그보다 크면 1/7200 인치 고정값(HWPUNIT)입니다.
+    let raw = u32_at(payload, 24);
+    if raw > 0 && raw <= 600 {
+        style.line_spacing = raw as f32;
+    } else if raw > 600 {
+        style.line_spacing = raw.min(20000) as f32;
+        style.line_fixed = true;
     }
     style.space_before = style.space_before.max(0.0);
     style.space_after = style.space_after.max(0.0);
@@ -362,18 +360,21 @@ fn read_para_shape(payload: &[u8]) -> ParaStyle {
 
 fn read_border_fill(payload: &[u8]) -> CellStyle {
     let mut style = CellStyle::default();
+    // BORDER_FILL = [속성 2바이트] + [테두리 5개 × (종류 1 · 굵기 1 · 색 4)] + [채우기 종류 4] + [채우기 색 4]…
+    // 테두리 하나가 6바이트씩 이어지고, 왼쪽·오른쪽·위·아래 순서로 놓입니다.
     for side in 0..4 {
-        let kind_code = payload.get(2 + side).copied().unwrap_or(255);
-        let width_code = payload.get(6 + side).copied().unwrap_or(1);
-        let color = style::colorref_rgb(u32_at(payload, 10 + side * 4));
+        let at = 2 + side * 6;
+        let kind_code = payload.get(at).copied().unwrap_or(255);
+        let width_code = payload.get(at + 1).copied().unwrap_or(1);
         style.borders[side] = Border {
             kind: style::border_kind_from_hwp(kind_code),
             width: style::border_width_mm(width_code),
-            color,
+            color: style::colorref_rgb(u32_at(payload, at + 2)),
         };
     }
+    // 채우기는 테두리 다음(32바이트 자리)부터 — 종류가 0 이 아니면 단색 채우기입니다.
     let fill_type = u32_at(payload, 32);
-    if fill_type & 0x1 != 0 {
+    if fill_type & 0x03 != 0 {
         style.fill = Some(style::colorref_rgb(u32_at(payload, 36)));
     }
     style

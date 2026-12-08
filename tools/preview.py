@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""미리보기 4컷 (v1.1.0) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
+"""미리보기 (v1.1.1) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
 색·치수·문구를 그대로 옮겨 그린 목업입니다.
 
 문서 본문은 **진짜 Rust 코어가 뽑은 결과**(`cargo run --example dump -- --json`)로 그리고,
 배치 규칙(용지 여백·줄 간격·표 칸 여백·열 폭)은 Layout.java 와 같은 숫자를 씁니다.
 
-    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.0-preview.png
+    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.1-preview.png
 """
 import json
 import os
@@ -15,7 +15,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.0-preview.png")
+OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.1-preview.png")
 SANS = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf"
 SERIF = "/usr/share/fonts/pickle-hwp/NotoSerifCJKkr-Regular.otf"
 # 굵은 글꼴 파일이 따로 없어 같은 글꼴로 그립니다(모양은 같고 굵기만 다름).
@@ -74,6 +74,20 @@ def rect(d, box, radius=0, fill=None, outline=None, width=1):
         d.rounded_rectangle(b, P(radius), fill=fill, outline=outline, width=max(1, P(width)))
     else:
         d.rectangle(b, fill=fill, outline=outline, width=max(1, P(width)))
+
+
+def brightness(color):
+    r, g, b = color[0], color[1], color[2]
+    return (r * 299 + g * 587 + b * 114) / 1000.0
+
+
+def ink_on_fill(ink, fill):
+    """진한 칸 배경 위에서는 글자를 밝게 — PagePainter.inkOnFill 과 같은 규칙."""
+    if fill is None:
+        return ink
+    if brightness(fill) >= 140 or brightness(ink) >= 150:
+        return ink
+    return (246, 245, 240)
 
 
 def rgb(value, fallback=(0, 0, 0)):
@@ -153,13 +167,18 @@ def run_font(style):
 def wrap_para(view, para, width):
     """문단 → 줄 목록. 줄마다 (segs, 폭, 높이) — segs 는 (글자, 폭, 스타일)."""
     spacing = max(50.0, para.get("ls", 160))
+    fixed = view.hwp(para.get("ls", 160)) if para.get("lsf") else 0.0
     indent = view.hwp(para.get("indent", 0))
+    align = para.get("align", "justify")
     available = max(24.0, width - max(0.0, view.hwp(para.get("ml", 0)))
                     - max(0.0, view.hwp(para.get("mr", 0))))
     lines = []
     current = []
     current_width = 0.0
     current_height = 0.0
+
+    def height_of(size):
+        return max(size * 1.08, fixed if fixed > 0 else size * spacing / 100.0)
 
     def flush():
         nonlocal current, current_width, current_height
@@ -195,7 +214,7 @@ def wrap_para(view, para, width):
                         if measure(trial, path, size) > available and piece:
                             current.append((piece, measure(piece, path, size), run))
                             current_width += measure(piece, path, size)
-                            current_height = max(current_height, max(size * 1.08, size * spacing / 100.0))
+                            current_height = max(current_height, height_of(size))
                             flush()
                             piece = ch
                         else:
@@ -204,18 +223,33 @@ def wrap_para(view, para, width):
                         w = measure(piece, path, size)
                         current.append((piece, w, run))
                         current_width += w
-                        current_height = max(current_height, max(size * 1.08, size * spacing / 100.0))
+                        current_height = max(current_height, height_of(size))
                 else:
                     if token:
                         current.append((token, token_width, run))
                         current_width += token_width
-                        current_height = max(current_height, max(size * 1.08, size * spacing / 100.0))
+                        current_height = max(current_height, height_of(size))
                 i = j
     flush()
     if not lines:
         size = max(4.0, (para.get("runs", [{}])[0].get("size", 10) if para.get("runs") else 10) * view.unit)
-        lines.append(([], 0.0, max(size * 1.08, size * spacing / 100.0)))
-    return lines, indent, para.get("align", "justify")
+        lines.append(([], 0.0, height_of(size)))
+    # 양쪽 정렬 — 줄을 넘겨 이어지는 줄만 빈칸을 늘려 폭을 채웁니다.
+    # 문단의 마지막 줄과 한 줄짜리 문단은 한글처럼 왼쪽에 그대로 둡니다.
+    if align == "justify" and len(lines) > 1:
+        for idx in range(len(lines) - 1):
+            segs, line_width, line_height = lines[idx]
+            target = available - (max(0.0, indent) if idx == 0 else 0.0)
+            extra = target - line_width
+            if extra <= 0.5:
+                continue
+            gaps = sum(seg[0].count(" ") for seg in segs)
+            if gaps == 0:
+                continue
+            add = min(extra / gaps, max(2.0, line_height * 0.75))
+            lines[idx] = ([(text, w + add * text.count(" "), run) for text, w, run in segs],
+                          line_width + add * gaps, line_height)
+    return lines, indent, align
 
 
 def layout_table(view, table, available):
@@ -464,6 +498,8 @@ def draw_items(d, view, items, x0, y0, ink, line_color, dark, page_number, selec
                     else:
                         d.line([P(cx), P(bottom), P(cx + cell["width"]), P(bottom)],
                                fill=color, width=max(1, P(width)))
+                cell_fill = rgb(style.get("fill")) if style.get("fill") else None
+                cell_ink = ink_on_fill(ink, cell_fill)
                 pad_l, pad_r, pad_t, pad_b = cell["pad"]
                 inner = max(4.0, cell["width"] - pad_l - pad_r)
                 total = sum(line[2] for line in cell["lines"])
@@ -480,7 +516,7 @@ def draw_items(d, view, items, x0, y0, ink, line_color, dark, page_number, selec
                         offset = max(0.0, (inner - line_width) / 2)
                     elif cell["align"] == "right":
                         offset = max(0.0, inner - line_width)
-                    draw_line_segs(d, view, segs, cx + pad_l + offset, ly, height, ink, page_number)
+                    draw_line_segs(d, view, segs, cx + pad_l + offset, ly, height, cell_ink, page_number)
                     ly += height
 
 
@@ -574,12 +610,26 @@ def draw_status(d, view, dark, status, page_label, y):
     text(d, (view["width"] - 14, y), page_label, 11, ink_sub, SANS, "ra")
 
 
+def app_icon(size):
+    """앱 아이콘 — tools/make_icon.py 가 그린 192px 벌을 씁니다."""
+    path = os.path.join(HERE, "app", "res", "mipmap-xxxhdpi", "ic_launcher.png")
+    if not os.path.exists(path):
+        return None
+    return Image.open(path).convert("RGBA").resize((int(size * K), int(size * K)), Image.LANCZOS)
+
+
 def panel_home():
     img = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), DESK + (255,))
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=DESK)
-    text(d, (22, 34), "HWP 뷰어", 27, INK, SERIF_BOLD)
-    text(d, (22, 72), "한글 문서(.hwp · .hwpx)를 그대로 펼쳐 보고 고칩니다", 12.5, SUB, SANS)
+    icon = app_icon(46)
+    if icon is not None:
+        img.alpha_composite(icon, (P(20), P(22)))
+        text(d, (74, 34), "HWP 뷰어", 27, INK, SERIF_BOLD)
+        text(d, (74, 72), "한글 문서(.hwp · .hwpx)를 그대로 펼쳐 보고 고칩니다", 12.5, SUB, SANS)
+    else:
+        text(d, (22, 34), "HWP 뷰어", 27, INK, SERIF_BOLD)
+        text(d, (22, 72), "한글 문서(.hwp · .hwpx)를 그대로 펼쳐 보고 고칩니다", 12.5, SUB, SANS)
     rect(d, (22, 104, PANEL_W * 0.58, 156), 12, ACCENT)
     text(d, ((22 + PANEL_W * 0.58) / 2, 130), "문서 열기", 15.5, (255, 255, 255), SANS_BOLD, "mm")
     rect(d, (PANEL_W * 0.60, 104, PANEL_W - 22, 156), 12, CARD, ACCENT, 1)
@@ -663,6 +713,37 @@ def panel_save(data, saved_bytes):
     return img
 
 
+def panel_icon():
+    """새 아이콘 — 크게 하나, 그리고 다섯 벌(mdpi~xxxhdpi)."""
+    img = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), DESK + (255,))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=DESK)
+    text(d, (22, 30), "새 아이콘", 22, INK, SERIF_BOLD)
+    text(d, (22, 60), "파랑 바탕 · 접힌 종이 · ㅎ · HWP 띠", 12, SUB, SANS)
+
+    big = app_icon(168)
+    if big is not None:
+        card = (PANEL_W - 220) / 2.0
+        rect(d, (card, 96, card + 220, 330), 26, CARD, LINE, 1)
+        img.alpha_composite(big, (P(card + 26), P(110)))
+
+    text(d, (PANEL_W / 2, 356), "ic_launcher.png · 2048px 로 그려 LANCZOS 로 줄임", 10.5, SUB, SANS, "mm")
+    y = 392
+    x = 26
+    for name, size in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
+        path = os.path.join(HERE, "app", "res", "mipmap-" + name, "ic_launcher.png")
+        if not os.path.exists(path):
+            continue
+        side = 54
+        icon = Image.open(path).convert("RGBA").resize((P(side), P(side)), Image.LANCZOS)
+        img.alpha_composite(icon, (P(x), P(y)))
+        text(d, (x + side / 2, y + side + 14), "%dpx" % size, 10, SUB, SANS, "mm")
+        text(d, (x + side / 2, y + side + 28), name, 9.5, SUB, SANS, "mm")
+        x += side + 26
+    text(d, (PANEL_W / 2, PANEL_H - 26), "같은 그림을 다섯 밀도로 — 어느 화면에서도 또렷합니다", 10.5, SUB, SANS, "mm")
+    return img
+
+
 def caption(img, title, note):
     out = Image.new("RGBA", (img.width, img.height + P(48)), (0, 0, 0, 0))
     out.paste(img, (0, 0))
@@ -673,28 +754,24 @@ def caption(img, title, note):
 
 
 def main():
-    rules = load_doc(os.path.join(HERE, "samples", "rules.hwpx"))
+    rules_hwp = load_doc(os.path.join(HERE, "..", "..", "documents", "seosan-marathon-rules", "회칙(2027).hwp"))
     notice = load_doc(os.path.join(HERE, "samples", "notice.hwp"))
-    saved = save_hwpx(os.path.join(HERE, "samples", "rules.hwpx"), "/workspace/scratch/preview-rules.hwpx")
-    diff = rules.get("stats", {})
+    stats = rules_hwp.get("stats", {})
 
     frames = [
         caption(panel_home(), "① 문서 열기 · 새 문서",
-                "최근 문서 · .hwp/.hwpx · 빈 문서 만들기"),
-        caption(panel_document(rules, 0, "회칙(2027)", "회칙(2027).hwpx",
-                               "HWPX · 문단 %d개 · 그림 %d개" % (diff.get("paras", 0), diff.get("images", 0)),
-                               None, footnote="머리말 표 · 줄간격 170% · 표 배경·테두리",
+                "최근 문서 · .hwp/.hwpx · 새 파랑 ㅎ HWP 아이콘"),
+        caption(panel_document(rules_hwp, 0, "회칙(2027)", "회칙(2027).hwp",
+                               "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
+                               None, footnote="표 칸 배경 위 글자는 밝게 — 대비 확보",
                                font_scale=0.78),
-                "② 풀스펙 문서", "용지 여백 · 머리말 · 표 배경/선/세로정렬 · 글자색"),
-        caption(panel_document(notice, 1, "채용 공고문", "화성시가족센터 공고문.hwp",
-                               "HWP · 문단 %d개 · 표 %d개" % (
-                                   notice.get("stats", {}).get("paras", 0),
-                                   notice.get("stats", {}).get("tables", 0)),
-                               None, edit=True, active="B", font_scale=0.9,
-                               footnote="문단/표 칸 탭 → 글 고치기 · B I U 색 크기 정렬"),
-                "③ 편집 모드 + 서식 바", "탭해서 고르고 굵게·색·정렬 · 실행 취소"),
-        caption(panel_save(rules, saved), "④ HWPX로 저장",
-                "표준 .hwpx(ZIP+XML) · %d KB · 그림·표·서식 유지" % max(1, saved // 1024)),
+                "② 회칙(2027) 표지", "HWP 5.0 그대로 · 표·머리말·꼬리말 · 표 칸 대비"),
+        caption(panel_document(rules_hwp, 1, "회칙(2027)", "회칙(2027).hwp",
+                               "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
+                               None, footnote="양쪽 정렬은 이어지는 줄만 · 줄 간격 170%",
+                               font_scale=0.8),
+                "③ 양쪽 정렬·줄 간격 수정", "마지막 줄은 왼쪽 정렬 · 본문 글자 크기 정상"),
+        caption(panel_icon(), "④ 새 아이콘 (1안)", "파랑 ㅎ HWP · mdpi 48 ~ xxxhdpi 192"),
     ]
     width = sum(frame.width for frame in frames) + P(GAP) * (len(frames) - 1)
     height = max(frame.height for frame in frames)

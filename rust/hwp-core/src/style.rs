@@ -42,7 +42,7 @@ pub fn parse_width_mm(value: &str) -> f32 {
 }
 
 /// HWP 선 종류 코드 → 우리 코드(1 실선, 2 긴점선, 3 점선, 4 일점쇄선, 5 이점쇄선, 6 이중선).
-/// HWP 는 0 이 실선입니다.
+/// HWP 는 0 이 실선이고 255 가 "없음"입니다.
 pub fn border_kind_from_hwp(code: u8) -> u8 {
     match code {
         0 => 1,

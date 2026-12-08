@@ -75,6 +75,8 @@ public final class Doc {
         public float spaceBefore;
         public float spaceAfter;
         public float lineSpacing = 160f;
+        /** 줄 간격이 고정값(HWPUNIT)인지 — 그러면 `lineSpacing` 이 HWPUNIT 값입니다. */
+        public boolean lineFixed;
         public float size = 10f;
         public final List<Run> runs = new ArrayList<>();
 
@@ -239,6 +241,7 @@ public final class Doc {
                 para.spaceBefore = number(map, "sb", 0f);
                 para.spaceAfter = number(map, "sa", 0f);
                 para.lineSpacing = number(map, "ls", 160f);
+                para.lineFixed = Json.bool(map, "lsf", false);
                 if (para.lineSpacing < 50f) {
                     para.lineSpacing = 50f;
                 }

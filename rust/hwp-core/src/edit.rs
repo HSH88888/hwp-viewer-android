@@ -246,6 +246,7 @@ fn apply_to_para(para: &mut Para, field: &str, value: &str) -> Result<()> {
         "lineSpacing" => {
             let spacing = value.trim().parse::<f32>().unwrap_or(160.0).clamp(60.0, 400.0);
             para.style.line_spacing = spacing;
+            para.style.line_fixed = false;
             Ok(())
         }
         _ => {

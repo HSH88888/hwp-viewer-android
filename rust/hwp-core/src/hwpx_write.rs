@@ -84,14 +84,15 @@ fn char_key(style: &CharStyle) -> String {
 
 fn para_key(style: &ParaStyle) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         style.align.as_str(),
         style.indent,
         style.margin_left,
         style.margin_right,
         style.space_before,
         style.space_after,
-        style.line_spacing
+        style.line_spacing,
+        style.line_fixed
     )
 }
 
@@ -385,7 +386,8 @@ fn build_header(tables: &Tables) -> String {
         );
         let _ = write!(
             out,
-            "<hh:lineSpacing type=\"PERCENT\" value=\"{}\" unit=\"HWPUNIT\"/>",
+            "<hh:lineSpacing type=\"{}\" value=\"{}\" unit=\"HWPUNIT\"/>",
+            if style.line_fixed { "FIXED" } else { "PERCENT" },
             style.line_spacing.round() as i64
         );
         out.push_str("<hh:border borderFillIDRef=\"1\" offsetLeft=\"0\" offsetRight=\"0\" offsetTop=\"0\" offsetBottom=\"0\" connect=\"0\" ignoreMargin=\"0\"/>");

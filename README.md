@@ -1,4 +1,4 @@
-# HWP 뷰어 · 에디터 v1.1.0
+# HWP 뷰어 · 에디터 v1.1.1
 
 안드로이드 **한글 문서 뷰어 + 에디터** `com.hsh.hwpviewer`.
 `.hwp`(HWP 5.0)와 `.hwpx`(HWPX)를 **인터넷 없이 기기 안에서** 열어 종이처럼 펼쳐 읽고,
@@ -23,6 +23,30 @@
  │                직접 구현: FAT/MiniFAT, ZIP 읽기·쓰기, XML, BMP, CRC32       │
  └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+## v1.1.1 에서 고친 것
+
+**파랑 `ㅎ HWP` 아이콘 (1안)**
+- 2048px 로 크게 그려 LANCZOS 로 줄인 다섯 벌(mdpi 48 ~ xxxhdpi 192).
+- `#1976D2` 둥근 바탕 · 접힌 종이(`#BBDEFB`) · 파란 `ㅎ` · `#0D47A1` 띠에 흰 `HWP`.
+- `tools/make_icon.py` 하나로 다시 그립니다.
+
+**양쪽 정렬 — 한글처럼**
+- 줄을 넘겨 이어지는 줄만 빈칸을 늘려 폭을 채우고, **문단의 마지막 줄과 한 줄짜리 문단은 왼쪽**에 둡니다.
+  (`1. 각종 마라톤대회 참가` 처럼 짧은 줄이 좌우로 찢어지던 문제)
+- 빈칸이 없는 줄은 늘리지 않고, 한 칸이 지나치게 벌어지면 거기서 멈춥니다.
+
+**본문 글자 크기와 줄 간격**
+- 글자 조각이 문서의 pt 값을 그대로 들고 화면에 그려져 **본문이 작고 낱말 사이가 벌어지던 문제**를 고쳤습니다
+  — 이제 화면 배율(`unitPerPt`)을 곱한 px 로 재고 그립니다.
+- HWP 5.0 `PARA_SHAPE` 의 줄 간격은 **24번 자리(UINT32) 값 하나**만 봅니다.
+  (다른 자리를 함께 읽어 회칙의 170% 를 300% 로 부풀리던 문제) 600 이하면 %, 그보다 크면 HWPUNIT 고정값입니다.
+- 고정값 줄 간격(`FIXED`)도 지원하고, `.hwpx` 로 저장할 때 그대로 씁니다.
+
+**표 칸 배경과 글자 대비**
+- `BORDER_FILL` 을 제대로 읽습니다 — 테두리 하나가 6바이트(종류·굵기·색)씩 이어지고, 채우기는 그 뒤 32바이트 자리.
+  (테두리 색이 `#010100` 같은 값으로 어긋나던 문제)
+- 진한 칸 배경 위의 어두운 글자는 종이색 글자로 바꿔 읽히게 합니다(야간 모드 포함).
 
 ## v1.1.0 에서 늘어난 것
 
@@ -85,9 +109,9 @@ rust/hwp-core/src/           파서·편집·저장
   lib.rs(구조·JSON) · hwp.rs · hwpx.rs · edit.rs · hwpx_write.rs
   style.rs(색·선·글꼴) · zipwrite.rs(ZIP 쓰기) · cfb.rs · zip.rs · xml.rs · bmp.rs
 rust/hwp-jni/src/lib.rs      JNI 다리 (열기·그림·편집·실행취소·저장)
-rust/hwp-core/tests/         실제 문서 시험 24개
+rust/hwp-core/tests/         실제 문서 시험 26개
 tools/jnitest/               JNI 경계 시험 38개 (호스트 JVM + .so)
-tools/unittest/              JSON·구조·서식·배치·탭·검색 시험 71개 (순수 Java)
+tools/unittest/              JSON·구조·서식·배치·정렬·탭·검색 시험 86개 (순수 Java)
 tools/preview.py             미리보기 4컷 (진짜 코어 결과로 그림)
 tools/pack_apk.py            APK 묶기 (resources.arsc 는 ZIP_STORED 유지)
 tools/verify_all.sh          위 시험을 한 번에
@@ -98,20 +122,20 @@ build.sh                     aapt2 → javac → d8 → pack → zipalign → ap
 ## 빌드·검증
 
 ```sh
-sh build.sh              # → dist/hwp-viewer-1.1.0.apk  (Rust + 앱 + 릴리스 서명)
+sh build.sh              # → dist/hwp-viewer-1.1.1.apk  (Rust + 앱 + 릴리스 서명)
 sh build.sh --no-rust    # 앱만 다시
-sh tools/verify_all.sh   # Rust 32 · JNI 38 · Java 71 · APK 확인
-python3 tools/preview.py # → downloads/hwp-viewer-1.1.0-preview.png
+sh tools/verify_all.sh   # Rust 34 · JNI 35 · Java 86 · APK 확인
+python3 tools/preview.py # → downloads/hwp-viewer-1.1.1-preview.png
 ```
 
-서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 2`, `versionName 1.1.0`,
+서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 3`, `versionName 1.1.1`,
 minSdk 30 / targetSdk 34, `arm64-v8a`.
 APK 는 `resources.arsc` 를 **비압축(ZIP_STORED)** 으로 넣고 `zipalign -f 4` 하므로 Android 11+ 에 설치됩니다.
 
 | | 크기 |
 |---|---|
-| Rust 코어 `libhwpviewer.so` (arm64-v8a) | **632 KB** |
-| APK 전체 | **405 KB** |
+| Rust 코어 `libhwpviewer.so` (arm64-v8a) | **632 KB** (647,600 bytes) |
+| APK 전체 | **409 KB** |
 | `classes.dex` | 94 KB |
 
 ## 시험이 확인하는 것

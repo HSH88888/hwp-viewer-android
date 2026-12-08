@@ -94,7 +94,7 @@ public final class PagePainter {
             Layout.Line line = ((Layout.LineBox) box).line;
             float x = dx + box.x + alignOffset(line, box.width);
             float y = dy + offsetY + box.y;
-            drawLine(canvas, layout, line, x, y, box.width, theme, paint, hits, currentHit, selected);
+            drawLine(canvas, layout, line, x, y, box.width, theme, paint, hits, currentHit, selected, 0);
         } else if (box instanceof Layout.TableBox) {
             drawTable(canvas, layout, (Layout.TableBox) box, dx, dy + offsetY, theme, paint, hits, currentHit, selected);
         } else if (box instanceof Layout.ImageBox) {
@@ -118,7 +118,7 @@ public final class PagePainter {
 
     private static void drawLine(Canvas canvas, Layout layout, Layout.Line line, float x, float y,
                                  float width, Theme theme, Paint paint, List<Hit> hits, int currentHit,
-                                 Layout.Target selected) {
+                                 Layout.Target selected, int backdrop) {
         float cursor = x;
         int offset = line.start;
         boolean marked = selected != null && selected.path != null
@@ -127,7 +127,7 @@ public final class PagePainter {
             float size = Math.max(6f, seg.size);
             paint.setTextSize(size);
             paint.setTypeface(typeface(seg));
-            paint.setColor(inkColor(seg.color, theme));
+            paint.setColor(inkColor(seg.color, theme, backdrop));
             float baseline = y + size * 1.02f;
 
             if (seg.pageNum) {
@@ -141,7 +141,7 @@ public final class PagePainter {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(shadeColor(seg.shade, theme));
                 canvas.drawRect(cursor, y + 1f, cursor + seg.width, y + line.height - 1f, paint);
-                paint.setColor(inkColor(seg.color, theme));
+                paint.setColor(inkColor(seg.color, theme, backdrop));
             }
 
             // 검색 하이라이트
@@ -162,7 +162,7 @@ public final class PagePainter {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(i == currentHit ? 0xFFFFC24A : theme.highlight);
                 canvas.drawRect(x1, y + 1f, x2, y + line.height - 1f, paint);
-                paint.setColor(inkColor(seg.color, theme));
+                paint.setColor(inkColor(seg.color, theme, backdrop));
             }
 
             canvas.drawText(seg.text, cursor, baseline, paint);
@@ -171,7 +171,7 @@ public final class PagePainter {
             if (seg.underline || seg.strike) {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(Math.max(1f, size * 0.05f));
-                paint.setColor(inkColor(seg.color, theme));
+                paint.setColor(inkColor(seg.color, theme, backdrop));
                 if (seg.underline) {
                     float at = baseline + size * 0.14f;
                     canvas.drawLine(cursor, at, cursor + seg.width, at, paint);
@@ -205,6 +205,15 @@ public final class PagePainter {
         return seg.bold && seg.italic ? Ui.serifBoldItalic
                 : seg.bold ? Ui.serifBold
                 : seg.italic ? Ui.serifItalic : Ui.serif;
+    }
+
+    /** 칸 배경(backdrop)이 있으면 그 위에서 읽히는 색으로 바꿉니다. */
+    private static int inkColor(int color, Theme theme, int backdrop) {
+        int ink = inkColor(color, theme);
+        if (backdrop == 0) {
+            return ink;
+        }
+        return Layout.inkOnFill(ink, backdrop);
     }
 
     private static int inkColor(int color, Theme theme) {
@@ -325,6 +334,7 @@ public final class PagePainter {
             } else if ("bottom".equals(style.valign)) {
                 lineY = y + cell.padTop + Math.max(0f, available - total);
             }
+            int backdrop = style.fill != null ? cellBackground(style.fill, theme) : 0;
             for (Layout.Line line : cell.lines) {
                 float offset = 0f;
                 if ("center".equals(line.align)) {
@@ -333,7 +343,7 @@ public final class PagePainter {
                     offset = Math.max(0f, inner - line.width);
                 }
                 drawLine(canvas, layout, line, x + cell.padLeft + offset, lineY, inner, theme, paint, hits,
-                        currentHit, null);
+                        currentHit, null, backdrop);
                 lineY += line.height;
             }
             canvas.restore();
@@ -383,7 +393,7 @@ public final class PagePainter {
         canvas.clipRect(rect);
         for (Layout.Line line : box.lines) {
             drawLine(canvas, layout, line, x + line.x, y + line.y, box.width, theme, paint, hits,
-                    currentHit, selected);
+                    currentHit, selected, 0);
         }
         canvas.restore();
     }

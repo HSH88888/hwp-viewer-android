@@ -1,8 +1,8 @@
 [package]
 name = "hwp-jni"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
-description = "HWP 뷰어 v1.1.0 Android JNI 다리 — hwp-core 를 Java 에서 부른다"
+description = "HWP 뷰어 v1.1.1 Android JNI 다리 — hwp-core 를 Java 에서 부른다"
 
 [lib]
 name = "hwpviewer"

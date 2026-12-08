@@ -21,6 +21,7 @@ public final class Layout {
     /** 글자 조각 하나 — 모양을 그대로 들고 다닙니다. */
     public static final class Seg {
         public final String text;
+        /** 화면에서 그릴 글자 크기(px). 문서의 pt 값이 아닙니다. */
         public final float size;
         public final boolean bold;
         public final boolean italic;
@@ -30,11 +31,11 @@ public final class Layout {
         public final boolean pageNum;
         public final int color;
         public final Integer shade;
-        public final float width;
+        public float width;
 
-        Seg(String text, Doc.Style style, float width) {
+        Seg(String text, Doc.Style style, float size, float width) {
             this.text = text;
-            this.size = style.size;
+            this.size = size;
             this.bold = style.bold;
             this.italic = style.italic;
             this.underline = style.underline;
@@ -44,6 +45,17 @@ public final class Layout {
             this.color = style.color;
             this.shade = style.shade;
             this.width = width;
+        }
+
+        /** 글자 안 빈칸 수 — 양쪽 정렬에서 이만큼 넓어집니다. */
+        int spaces() {
+            int count = 0;
+            for (int i = 0; i < text.length(); i++) {
+                if (text.charAt(i) == ' ') {
+                    count++;
+                }
+            }
+            return count;
         }
     }
 
@@ -435,6 +447,7 @@ public final class Layout {
 
     public List<Line> wrapParagraph(Doc.Para para, float width) {
         float spacing = para.lineSpacing;
+        float fixedHeight = para.lineFixed ? hwp(para.lineSpacing) : 0f;
         List<Line> out = new ArrayList<>();
         Line current = new Line();
         current.path = para.path;
@@ -484,7 +497,7 @@ public final class Layout {
                             float pieceWidth = metrics.width(token.substring(taken, k + 1), size,
                                     run.style.bold, run.style.italic, run.style.sans);
                             if (pieceWidth > widthLimit && taken < k) {
-                                appendSeg(current, token.substring(taken, k), run.style, size, spacing);
+                                appendSeg(current, token.substring(taken, k), run.style, size, spacing, fixedHeight);
                                 out.add(current);
                                 current = new Line();
                                 current.path = para.path;
@@ -495,10 +508,10 @@ public final class Layout {
                             }
                         }
                         if (taken < token.length()) {
-                            appendSeg(current, token.substring(taken), run.style, size, spacing);
+                            appendSeg(current, token.substring(taken), run.style, size, spacing, fixedHeight);
                         }
                     } else {
-                        appendSeg(current, token, run.style, size, spacing);
+                        appendSeg(current, token, run.style, size, spacing, fixedHeight);
                     }
                     any = true;
                     i = breakAt;
@@ -509,7 +522,7 @@ public final class Layout {
 
         if (!current.segs.isEmpty() || !any) {
             if (!any && current.height <= 0f) {
-                current.height = lineHeight(para.size * unitPerPt * fontScale, para.lineSpacing);
+                current.height = lineHeight(para.size * unitPerPt * fontScale, para.lineSpacing, fixedHeight);
             }
             out.add(current);
         }
@@ -520,7 +533,44 @@ public final class Layout {
         for (Line line : out) {
             line.end = line.start + line.text().length();
         }
+        justify(out, available);
         return out;
+    }
+
+    /**
+     * 양쪽 정렬 — 한글처럼 **줄을 넘겨 이어지는 줄만** 폭을 채우고,
+     * 문단의 마지막 줄과 한 줄짜리 문단은 왼쪽에 그대로 둡니다.
+     * 남는 폭은 낱말 사이 빈칸에 고르게 나눠 넣습니다.
+     */
+    private void justify(List<Line> lines, float available) {
+        int count = lines.size();
+        for (int i = 0; i < count - 1; i++) {
+            Line line = lines.get(i);
+            if (!"justify".equals(line.align)) {
+                continue;
+            }
+            float target = Math.max(24f, available - Math.max(0f, line.indent));
+            float extra = target - line.width;
+            if (extra <= 0.5f) {
+                continue;
+            }
+            int gaps = 0;
+            for (Seg seg : line.segs) {
+                gaps += seg.spaces();
+            }
+            if (gaps == 0) {
+                continue;
+            }
+            // 한 칸이 지나치게 벌어지면 거기서 멈춥니다.
+            float add = Math.min(extra / gaps, Math.max(2f, line.height * 0.75f));
+            for (Seg seg : line.segs) {
+                int own = seg.spaces();
+                if (own > 0) {
+                    seg.width += add * own;
+                }
+            }
+            line.width += add * gaps;
+        }
     }
 
     private static int nextBreak(String text, int from) {
@@ -543,19 +593,51 @@ public final class Layout {
         return i;
     }
 
-    private void appendSeg(Line line, String text, Doc.Style style, float size, float spacing) {
+    private void appendSeg(Line line, String text, Doc.Style style, float size, float spacing,
+                           float fixedHeight) {
         if (text.isEmpty()) {
             return;
         }
         float width = metrics.width(text, size, style.bold, style.italic, style.sans);
-        line.segs.add(new Seg(text, style, width));
+        line.segs.add(new Seg(text, style, size, width));
         line.width += width;
-        line.height = Math.max(line.height, lineHeight(size, spacing));
+        line.height = Math.max(line.height, lineHeight(size, spacing, fixedHeight));
     }
 
-    private float lineHeight(float sizePx, float spacingPercent) {
+    private float lineHeight(float sizePx, float spacingPercent, float fixedPx) {
+        if (fixedPx > 0f) {
+            return Math.max(sizePx * 1.08f, fixedPx);
+        }
         float spacing = spacingPercent <= 0f ? 160f : spacingPercent;
         return Math.max(sizePx * 1.08f, sizePx * spacing / 100f);
+    }
+
+    /** 줄 간격 % 만 쓰는 자리(표 칸 등)의 높이. */
+    private float lineHeight(float sizePx, float spacingPercent) {
+        return lineHeight(sizePx, spacingPercent, 0f);
+    }
+
+    /**
+     * 바탕색 위에서 읽히는 글자색 — 진한 칸 배경에 검은 글자가 겹치면 안 보이므로
+     * 배경이 어두울 때는 종이색 글자로 바꿉니다(한글도 그렇게 보여 줍니다).
+     */
+    public static int inkOnFill(int ink, int fill) {
+        int fillBright = brightness(fill);
+        if (fillBright >= 140) {
+            return ink;
+        }
+        if (brightness(ink) >= 150) {
+            return ink;
+        }
+        return 0xFFF6F5F0;
+    }
+
+    /** 0=검정, 255=흰색. */
+    public static int brightness(int color) {
+        int r = (color >> 16) & 0xFF;
+        int g = (color >> 8) & 0xFF;
+        int b = color & 0xFF;
+        return (r * 299 + g * 587 + b * 114) / 1000;
     }
 
     // ── 표

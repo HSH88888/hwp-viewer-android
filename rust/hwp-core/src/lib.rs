@@ -1,4 +1,4 @@
-//! 순수 Rust HWP·HWPX 파서·서식·편집·저장 코어 (v1.1.0).
+//! 순수 Rust HWP·HWPX 파서·서식·편집·저장 코어 (v1.1.1).
 //!
 //! 두 형식을 같은 구조(`Doc`)로 뽑아 내고, 그 구조를 고쳐 표준 `.hwpx` 로 다시 씁니다.
 //!
@@ -217,8 +217,10 @@ pub struct ParaStyle {
     pub margin_right: f32,
     pub space_before: f32,
     pub space_after: f32,
-    /// 줄 간격 % (100 = 글자 크기만큼).
+    /// 줄 간격 % (100 = 글자 크기만큼). `line_fixed` 면 HWPUNIT 고정값입니다.
     pub line_spacing: f32,
+    /// 줄 간격이 고정값(HWPUNIT)인지. false 면 백분율입니다.
+    pub line_fixed: bool,
 }
 
 impl Default for ParaStyle {
@@ -231,6 +233,7 @@ impl Default for ParaStyle {
             space_before: 0.0,
             space_after: 0.0,
             line_spacing: 160.0,
+            line_fixed: false,
         }
     }
 }
@@ -850,7 +853,11 @@ fn para_json(p: &Para, path: &str, out: &mut String) {
     if p.style.space_after != 0.0 {
         out.push_str(&format!(",\"sa\":{}", num(p.style.space_after)));
     }
-    out.push_str(&format!(",\"ls\":{},\"size\":{},", num(p.style.line_spacing), num(p.size())));
+    out.push_str(&format!(",\"ls\":{}", num(p.style.line_spacing)));
+    if p.style.line_fixed {
+        out.push_str(",\"lsf\":true");
+    }
+    out.push_str(&format!(",\"size\":{},", num(p.size())));
     out.push_str("\"runs\":[");
     for (j, run) in p.runs.iter().enumerate() {
         if j > 0 {
