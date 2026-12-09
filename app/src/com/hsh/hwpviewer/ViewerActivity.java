@@ -65,6 +65,8 @@ public class ViewerActivity extends Activity {
     private TextView hitLabel;
     private TextView darkButton;
     private TextView modeButton;
+    private TextView fitButton;
+    private TextView spreadButton;
     private TextView fileNameView;
     private HorizontalScrollView readBarScroll;
     private HorizontalScrollView editBarScroll;
@@ -79,6 +81,12 @@ public class ViewerActivity extends Activity {
     private boolean dark;
     private boolean editMode;
     private int fontStep = 1;
+    /** 0 = 폭 맞춤, 1 = 높이 맞춤 — 잘리지 않는 보기. */
+    private int fitMode = DocView.FIT_WIDTH;
+    /** 1 또는 2 — 폴드 펼친 화면에서는 두 쪽을 나란히. */
+    private int columns = 1;
+    /** 두 쪽 보기를 사용자가 직접 고르지 않았으면 화면 폭을 보고 자동으로 정합니다. */
+    private boolean columnsAuto = true;
     private final java.util.List<Hit> hits = new java.util.ArrayList<>();
     private int hitIndex = -1;
     private String pendingPdfName = "문서";
@@ -92,10 +100,21 @@ public class ViewerActivity extends Activity {
         Ui.init(this);
         dark = Store.dark(this);
         fontStep = Store.fontStep(this);
+        fitMode = Store.fitMode(this);
+        columnsAuto = !Store.columnsPicked(this);
+        columns = columnsAuto ? 1 : Store.columns(this);
         if (fontStep < 0 || fontStep >= FONT_SCALES.length) {
             fontStep = 1;
         }
         buildUi();
+        if (columnsAuto) {
+            columns = autoColumns();
+            if (docView != null) {
+                docView.columns = columns;
+            }
+            updateViewButtons();
+        }
+        applyCutoutInsets();
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_NEW, false)) {
             startNewDocument();
             return;
@@ -203,6 +222,33 @@ public class ViewerActivity extends Activity {
             params.rightMargin = dp(6);
             readBar.addView(button, params);
         }
+        readBar.addView(spacer(dp(8)));
+
+        // 보기 방식 — 폭 맞춤/높이 맞춤, 1쪽/2쪽(폴드 펼친 화면)
+        fitButton = pill("폭 맞춤", 12f);
+        fitButton.setContentDescription("폭 맞춤과 높이 맞춤 바꾸기");
+        fitButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                toggleFit();
+            }
+        });
+        LinearLayout.LayoutParams fitParams = new LinearLayout.LayoutParams(dp(76), dp(32));
+        fitParams.rightMargin = dp(6);
+        readBar.addView(fitButton, fitParams);
+
+        spreadButton = pill("1쪽", 12f);
+        spreadButton.setContentDescription("한 쪽 보기와 두 쪽 보기 바꾸기");
+        spreadButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                toggleSpread();
+            }
+        });
+        LinearLayout.LayoutParams spreadParams = new LinearLayout.LayoutParams(dp(52), dp(32));
+        spreadParams.rightMargin = dp(6);
+        readBar.addView(spreadButton, spreadParams);
+
         readBar.addView(spacer(dp(10)));
 
         TextView find = pill("검색", 12f);
@@ -364,6 +410,8 @@ public class ViewerActivity extends Activity {
         docView = new DocView(this);
         docView.setDark(dark);
         docView.setFontScale(FONT_SCALES[fontStep]);
+        docView.fitMode = fitMode;
+        docView.columns = columns;
         docView.targetListener = new DocView.OnTargetListener() {
             @Override
             public void onTarget(Layout.Target target) {
@@ -372,6 +420,13 @@ public class ViewerActivity extends Activity {
         };
         scrollView.addView(docView, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        scrollView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View view, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                docView.setViewportHeight(bottom - top);
+            }
+        });
         scrollView.setOnScrollChangeListener(new View.OnScrollChangeListener() {
             @Override
             public void onScrollChange(View view, int x, int y, int oldX, int oldY) {
@@ -395,6 +450,33 @@ public class ViewerActivity extends Activity {
 
         setContentView(root);
         applyTheme();
+    }
+
+    /**
+     * 폴드 펼친 화면처럼 화면을 가로로 꽉 채우는 기기에서는 위쪽 카메라 홈(cutout)이
+     * 도구줄 끝을 덮습니다. 안전 영역만큼 안쪽으로 밀어 어떤 버튼도 잘리지 않게 합니다.
+     */
+    private void applyCutoutInsets() {
+        if (android.os.Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        getWindow().getDecorView().setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public android.view.WindowInsets onApplyWindowInsets(View view, android.view.WindowInsets insets) {
+                android.view.DisplayCutout cutout = insets.getDisplayCutout();
+                int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
+                int right = cutout == null ? 0 : cutout.getSafeInsetRight();
+                if (topBar != null) {
+                    topBar.setPadding(Math.max(dp(6), left + dp(6)), dp(8),
+                            Math.max(dp(10), right + dp(10)), dp(6));
+                }
+                if (readBarScroll != null) {
+                    readBarScroll.setPadding(left, 0, right, 0);
+                    readBarScroll.setClipToPadding(false);
+                }
+                return insets;
+            }
+        });
     }
 
     private TextView formatButton(String text, String description, View.OnClickListener listener) {
@@ -529,6 +611,7 @@ public class ViewerActivity extends Activity {
                     active ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : (dark ? Ui.DARK_LINE : Ui.LINE), 8, this));
         }
         restyleEditBar(ink);
+        updateViewButtons();
         if (docView != null) {
             docView.setDark(dark);
         }
@@ -1124,6 +1207,78 @@ public class ViewerActivity extends Activity {
         updatePageLabel();
     }
 
+    /** 폭 맞춤 ↔ 높이 맞춤. */
+    private void toggleFit() {
+        fitMode = fitMode == DocView.FIT_HEIGHT ? DocView.FIT_WIDTH : DocView.FIT_HEIGHT;
+        Store.setFitMode(this, fitMode);
+        if (docView != null) {
+            docView.setFitMode(fitMode);
+        }
+        updateViewButtons();
+        updatePageLabel();
+        if (fitMode == DocView.FIT_HEIGHT) {
+            Toast.makeText(this, "높이 맞춤 — 한 쪽이 화면에 통째로 들어옵니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 1쪽 ↔ 2쪽. */
+    private void toggleSpread() {
+        columns = columns >= 2 ? 1 : 2;
+        columnsAuto = false;
+        Store.setColumns(this, columns);
+        Store.setColumnsPicked(this, true);
+        if (docView != null) {
+            docView.setColumns(columns);
+        }
+        updateViewButtons();
+        updatePageLabel();
+    }
+
+    /** 넓은 화면(폴드 펼친 화면)이면 두 쪽을 기본으로. */
+    private int autoColumns() {
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        return DocView.fitsTwoPages(metrics.widthPixels, metrics.density) ? 2 : 1;
+    }
+
+    private void updateViewButtons() {
+        if (fitButton == null || spreadButton == null) {
+            return;
+        }
+        int ink = dark ? Ui.DARK_INK : Ui.INK;
+        styleToggle(fitButton, fitMode == DocView.FIT_HEIGHT,
+                fitMode == DocView.FIT_HEIGHT ? "높이 맞춤" : "폭 맞춤", ink);
+        boolean wide = DocView.fitsTwoPages(
+                getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().density);
+        spreadButton.setVisibility(wide ? View.VISIBLE : View.GONE);
+        styleToggle(spreadButton, columns >= 2, columns >= 2 ? "2쪽" : "1쪽", ink);
+    }
+
+    private void styleToggle(TextView view, boolean active, String label, int ink) {
+        view.setText(label);
+        view.setTextColor(active ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : ink);
+        view.setBackground(Ui.box(
+                active ? (dark ? Ui.DARK_ACCENT_SOFT : Ui.ACCENT_SOFT) : (dark ? Ui.DARK_CARD : Ui.CARD),
+                active ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : (dark ? Ui.DARK_LINE : Ui.LINE), 8, this));
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // 접었다 펴면 화면 폭이 달라집니다 — 사용자가 직접 고르지 않았으면 두 쪽 여부를 다시 정합니다.
+        if (columnsAuto) {
+            int next = autoColumns();
+            if (next != columns) {
+                columns = next;
+                if (docView != null) {
+                    docView.setColumns(columns);
+                }
+            }
+        }
+        updateViewButtons();
+        updatePageLabel();
+    }
+
     private void updatePageLabel() {
         if (doc == null || docView == null || docView.layout == null) {
             pageView.setText("");
@@ -1136,7 +1291,11 @@ public class ViewerActivity extends Activity {
         }
         int y = scrollView.getScrollY() + scrollView.getHeight() / 3;
         int page = docView.layout.pageOf(y);
-        pageView.setText((page + 1) + " / " + pages + " 쪽");
+        if (columns >= 2 && page + 1 < pages) {
+            pageView.setText((page + 1) + "·" + (page + 2) + " / " + pages + " 쪽");
+        } else {
+            pageView.setText((page + 1) + " / " + pages + " 쪽");
+        }
     }
 
     // ── 검색
@@ -1394,12 +1553,6 @@ public class ViewerActivity extends Activity {
             doc.handle = 0;
         }
         super.onDestroy();
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        applyTheme();
     }
 
     private int dp(float value) {

@@ -32,7 +32,7 @@ echo "==> 3/4 Java 계산 시험 (JSON · 구조 · 배치 · 검색)"
 "$JDK/java" -cp build/unittest RunUnitTests
 
 echo "==> 4/4 APK 확인"
-APK=dist/hwp-viewer-1.1.2.apk
+APK=dist/hwp-viewer-1.1.3.apk
 if [ -f "$APK" ]; then
     SZ=$(wc -c < "$APK")
     echo "    $APK : ${SZ} bytes ($(awk "BEGIN{printf \"%.1f\", $SZ/1024}") KB)"

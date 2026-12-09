@@ -15,12 +15,22 @@ import java.util.Map;
 /**
  * 종이를 펼쳐 놓은 화면 — 쪽들을 위에서 아래로 이어 그립니다.
  *
+ * 보기 방식이 세 가지입니다.
+ * - `[폭 맞춤]`: 쪽의 가로가 화면 가로에 꼭 맞습니다(세로로는 이어서 스크롤).
+ * - `[높이 맞춤]`: 쪽 하나가 화면 높이에 통째로 들어옵니다 — 위아래로 잘리지 않습니다.
+ * - `[2쪽]`: 폴드 펼친 화면처럼 넓으면 왼쪽·오른쪽에 두 쪽을 나란히 놓습니다.
+ *
  * 편집 모드에서는 문단이나 표 칸을 탭해 고를 수 있습니다(`OnTargetListener`).
  */
 public final class DocView extends View {
     public interface OnTargetListener {
         void onTarget(Layout.Target target);
     }
+
+    /** 쪽 가로를 화면 가로에 맞춤. */
+    public static final int FIT_WIDTH = 0;
+    /** 쪽 하나를 화면 높이에 맞춤 — 잘리지 않는 보기. */
+    public static final int FIT_HEIGHT = 1;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final PagePainter.Theme theme = new PagePainter.Theme();
@@ -30,6 +40,10 @@ public final class DocView extends View {
     public boolean dark;
     public boolean editMode;
     public float fontScale = 1f;
+    /** 보기 방식 — `FIT_WIDTH` · `FIT_HEIGHT`. */
+    public int fitMode = FIT_WIDTH;
+    /** 한 번에 보여 줄 쪽 수 — 1 또는 2. */
+    public int columns = 1;
     public final Map<Integer, Bitmap> bitmaps = new HashMap<>();
     public final List<Hit> hits = new ArrayList<>();
     public int currentHit = -1;
@@ -37,13 +51,18 @@ public final class DocView extends View {
     public OnTargetListener targetListener;
 
     private final float margin;
+    private final float gutter;
     private int builtWidth;
     private float builtScale;
     private boolean builtDark;
+    private int builtFit = -1;
+    private int builtColumns = -1;
+    private int viewportHeight;
 
     public DocView(Context context) {
         super(context);
         margin = Ui.dp(context, 10);
+        gutter = Ui.dp(context, 8);
         setBackgroundColor(Ui.DESK);
         layout = new Layout(null, new Ui.PaintMetrics());
     }
@@ -67,16 +86,60 @@ public final class DocView extends View {
         builtWidth = width;
         builtScale = fontScale;
         builtDark = dark;
+        builtFit = fitMode;
+        builtColumns = columns;
         requestLayout();
         invalidate();
+    }
+
+    /** 화면에 들어오는 높이 — `[높이 맞춤]` 이 쪽 크기를 여기에 맞춥니다. */
+    public void setViewportHeight(int height) {
+        if (height <= 0 || height == viewportHeight) {
+            return;
+        }
+        viewportHeight = height;
+        if (fitMode == FIT_HEIGHT) {
+            rebuild();
+        }
+    }
+
+    public void setFitMode(int mode) {
+        int next = mode == FIT_HEIGHT ? FIT_HEIGHT : FIT_WIDTH;
+        if (next == fitMode) {
+            return;
+        }
+        fitMode = next;
+        rebuild();
+    }
+
+    public void setColumns(int count) {
+        int next = count >= 2 ? 2 : 1;
+        if (next == columns) {
+            return;
+        }
+        columns = next;
+        rebuild();
+    }
+
+    /**
+     * 이 폭에서 두 쪽을 나란히 놓을 만한가. 폴드 펼친 화면처럼 넓을 때만 참입니다.
+     */
+    public static boolean fitsTwoPages(int widthPx, float density) {
+        return widthPx / Math.max(1f, density) >= 560f;
     }
 
     /** 문서의 용지 설정대로 배치를 만듭니다. */
     public Layout buildLayout(Doc doc, int width) {
         Layout next = new Layout(doc, new Ui.PaintMetrics());
-        next.pageWidth = Math.max(120, width);
+        int cols = columns >= 2 ? 2 : 1;
+        float available = Math.max(120f, width);
         float ratio = doc.page.w > 0 ? doc.page.h / (float) doc.page.w : 1.414f;
-        next.pageHeight = next.pageWidth * Math.max(0.4f, Math.min(2.5f, ratio));
+        ratio = Math.max(0.4f, Math.min(2.5f, ratio));
+        float roomHeight = fitMode == FIT_HEIGHT ? Math.max(80f, viewportHeight - margin * 2f) : 0f;
+        float[] size = Layout.pageSize(available, ratio, cols, gutter, roomHeight,
+                fitMode == FIT_HEIGHT);
+        next.pageWidth = size[0];
+        next.pageHeight = size[1];
         float scale = next.pageWidth / Math.max(1f, doc.page.w);
         next.padLeft = clamp(doc.page.left * scale, 6f, next.pageWidth * 0.22f);
         next.padRight = clamp(doc.page.right * scale, 6f, next.pageWidth * 0.22f);
@@ -87,6 +150,13 @@ public final class DocView extends View {
         next.unitPerPt = next.pageWidth / 420f * 1.45f * fontScale;
         next.borderUnit = 1f;
         next.build();
+        next.arrangeColumns(cols, gutter);
+        // 한 쪽만 있어도, 두 쪽이 화면 가운데에 오도록 가운데를 맞춥니다.
+        float used = next.rowWidth(cols, gutter);
+        float offset = Math.max(0f, (available - used) / 2f);
+        for (Layout.Page page : next.pages) {
+            page.left += offset;
+        }
         return next;
     }
 
@@ -120,13 +190,20 @@ public final class DocView extends View {
             return;
         }
         int inner = width - (int) (margin * 2);
-        if (inner != builtWidth || Math.abs(fontScale - builtScale) > 0.001f || dark != builtDark) {
+        if (inner != builtWidth || Math.abs(fontScale - builtScale) > 0.001f || dark != builtDark
+                || fitMode != builtFit || columns != builtColumns) {
             layout = buildLayout(doc, Math.max(100, inner));
             builtWidth = inner;
             builtScale = fontScale;
             builtDark = dark;
+            builtFit = fitMode;
+            builtColumns = columns;
         }
-        int height = (int) (layout.totalHeight() + margin * 2 + 30f);
+        int height = (int) (layout.totalHeight() + margin * 2 + 20f);
+        if (fitMode == FIT_HEIGHT && viewportHeight > 0) {
+            // 화면 높이에 맞춘 쪽은 세로 스크롤 없이 한 쪽씩 — 넘치는 만큼만 스크롤합니다.
+            height = Math.max(viewportHeight, height);
+        }
         setMeasuredDimension(width, height);
     }
 
@@ -145,16 +222,15 @@ public final class DocView extends View {
         theme.highlight = dark ? 0xFF6B5A20 : Ui.HILITE;
 
         paint.setAntiAlias(true);
-        float top = margin;
         for (int i = 0; i < layout.pages.size(); i++) {
             Layout.Page page = layout.pages.get(i);
-            float y = top + page.top;
+            float x = margin + page.left;
+            float y = margin + page.top;
             // 종이 그림자
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(dark ? 0x66000000 : 0x22000000);
-            canvas.drawRect(margin + 2f, y + 3f, margin + layout.pageWidth + 2f,
-                    y + layout.pageHeight + 3f, paint);
-            PagePainter.drawPage(canvas, layout, page, margin, y, theme, paint, doc, bitmaps, hits,
+            canvas.drawRect(x + 2f, y + 3f, x + page.width + 2f, y + page.height + 3f, paint);
+            PagePainter.drawPage(canvas, layout, page, x, y, theme, paint, doc, bitmaps, hits,
                     currentHit, editMode ? selected : null, i);
         }
     }

@@ -23,6 +23,68 @@ pub fn parse_hex(value: &str) -> Option<u32> {
     u32::from_str_radix(text, 16).ok().map(|v| v & 0x00FF_FFFF)
 }
 
+/// 글자 모양 속성(UINT32, 한글 문서 파일 형식 5.0 표 35)에서 뽑은 서식.
+///
+/// ```text
+/// bit 0        기울임
+/// bit 1        진하게
+/// bit 2~3      밑줄 종류 (0 없음 · 1 글자 아래 · 2 글자 가운데 · 3 글자 위)
+/// bit 4~7      밑줄 모양
+/// bit 8~10     외곽선 종류
+/// bit 11~12    그림자 종류
+/// bit 13       양각 · bit 14 음각 · bit 15 위첨자 · bit 16 아래첨자
+/// bit 18~20    취소선 여부 (0 없음)
+/// bit 21~24    강조점 종류
+/// bit 26~29    취소선 모양
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CharAttr {
+    pub italic: bool,
+    pub bold: bool,
+    /// 밑줄 종류 0~3 (0 이면 밑줄 없음).
+    pub underline: u8,
+    pub outline: u8,
+    pub shadow: u8,
+    pub emboss: bool,
+    pub engrave: bool,
+    pub superscript: bool,
+    pub subscript: bool,
+    /// 취소선 종류 0~7 (0 이면 취소선 없음).
+    pub strike: u8,
+    pub emphasis: u8,
+    pub strike_shape: u8,
+}
+
+impl CharAttr {
+    /// 속성 4바이트를 스펙의 비트 자리대로 풉니다.
+    pub fn from_bits(attr: u32) -> CharAttr {
+        CharAttr {
+            italic: attr & 0x1 != 0,
+            bold: (attr >> 1) & 0x1 != 0,
+            underline: ((attr >> 2) & 0x3) as u8,
+            outline: ((attr >> 8) & 0x7) as u8,
+            shadow: ((attr >> 11) & 0x3) as u8,
+            emboss: (attr >> 13) & 0x1 != 0,
+            engrave: (attr >> 14) & 0x1 != 0,
+            superscript: (attr >> 15) & 0x1 != 0,
+            subscript: (attr >> 16) & 0x1 != 0,
+            strike: ((attr >> 18) & 0x7) as u8,
+            emphasis: ((attr >> 21) & 0xF) as u8,
+            strike_shape: ((attr >> 26) & 0xF) as u8,
+        }
+    }
+
+    /// 밑줄이 그려지는가 — 종류가 0(없음)일 때만 안 그립니다.
+    pub fn has_underline(&self) -> bool {
+        self.underline != 0
+    }
+
+    /// 취소선이 그려지는가.
+    pub fn has_strike(&self) -> bool {
+        self.strike != 0
+    }
+}
+
 /// HWP 테두리 굵기 코드(0.1mm ~ 5.0mm) → mm.
 pub fn border_width_mm(code: u8) -> f32 {
     const WIDTHS: [f32; 16] = [
@@ -139,5 +201,66 @@ mod tests {
         assert!(!is_sans_font("함초롬바탕"));
         assert!(is_sans_family("FCAT_GOTHIC"));
         assert!(!is_sans_family("FCAT_MYUNGJO"));
+    }
+
+    /// 표 35 의 비트 자리 — 흔한 본문 모양(속성 0)은 밑줄도 취소선도 없어야 합니다.
+    #[test]
+    fn plain_attribute_has_no_lines() {
+        let attr = CharAttr::from_bits(0);
+        assert!(!attr.has_underline());
+        assert!(!attr.has_strike());
+        assert!(!attr.bold);
+        assert!(!attr.italic);
+    }
+
+    #[test]
+    fn bold_and_italic_are_bits_1_and_0() {
+        assert!(CharAttr::from_bits(0x1).italic);
+        assert!(CharAttr::from_bits(0x2).bold);
+        assert!(CharAttr::from_bits(0x3).italic && CharAttr::from_bits(0x3).bold);
+    }
+
+    /// 밑줄은 bit 2~3 의 종류가 0 이 아닐 때만: 1(아래) · 2(가운데) · 3(위).
+    #[test]
+    fn underline_only_from_type_bits() {
+        assert!(CharAttr::from_bits(0b0000_0100).has_underline());
+        assert!(CharAttr::from_bits(0b0000_1000).has_underline());
+        assert!(CharAttr::from_bits(0b0000_1100).has_underline());
+        assert_eq!(CharAttr::from_bits(0b0000_1100).underline, 3);
+        // 밑줄 모양(bit 4~7)·외곽선(bit 8~10)만으로는 밑줄이 생기지 않습니다.
+        assert!(!CharAttr::from_bits(0b1111_0000).has_underline());
+        assert!(!CharAttr::from_bits(0b0111_0000_0000).has_underline());
+    }
+
+    /// 취소선은 bit 18~20 이 0 이 아닐 때만.
+    #[test]
+    fn strike_only_from_bits_18_to_20() {
+        assert!(CharAttr::from_bits(1 << 18).has_strike());
+        assert!(CharAttr::from_bits(0b111 << 18).has_strike());
+        assert!(!CharAttr::from_bits(1 << 17).has_strike());
+        assert!(!CharAttr::from_bits(1 << 21).has_strike());
+        // 외곽선·그림자·양각·음각·첨자가 취소선으로 읽하면 안 됩니다.
+        for bit in 8..=16 {
+            assert!(!CharAttr::from_bits(1 << bit).has_strike(), "bit {bit}");
+            assert!(!CharAttr::from_bits(1 << bit).has_underline(), "bit {bit}");
+        }
+    }
+
+    #[test]
+    fn other_flags_are_read_from_their_own_bits() {
+        let attr = CharAttr::from_bits((3 << 8) | (2 << 11) | (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16));
+        assert_eq!(attr.outline, 3);
+        assert_eq!(attr.shadow, 2);
+        assert!(attr.emboss && attr.engrave);
+        assert!(attr.superscript && attr.subscript);
+    }
+
+    /// 실제 문서에서 본 값 — 회칙의 취소선 모양(속성 0x0008_0000)은 취소선 2(글자 가운데).
+    #[test]
+    fn real_world_attribute() {
+        let attr = CharAttr::from_bits(0x0008_0000);
+        assert!(attr.has_strike());
+        assert_eq!(attr.strike, 2);
+        assert!(!attr.has_underline());
     }
 }

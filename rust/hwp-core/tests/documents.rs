@@ -143,6 +143,43 @@ fn hwp_char_styles_carry_formatting() {
     let _ = bold; // 굵은 글자가 없는 문서도 있어 단정하지 않습니다.
 }
 
+/// 글자 모양 조각이 문단 글자를 빠짐없이 덮는가 — 조각 경계가 어긋나면 글자가 사라지거나
+/// 서식이 엉뚱한 자리에 붙습니다.
+#[test]
+fn run_pieces_cover_paragraph_text() {
+    for name in ["notice.hwp", "rules.hwp", "form.hwp"] {
+        let doc = open(&sample(name)).expect("여는 데 실패");
+        for para in paras(&doc) {
+            let joined: String = para.runs.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!(
+                para.text().chars().count(),
+                joined.chars().count(),
+                "{name}: 문단 '{}' 의 조각 합이 다릅니다",
+                para.text().chars().take(20).collect::<String>()
+            );
+        }
+    }
+}
+
+/// 보통 글에는 밑줄·취소선이 없어야 합니다 — 이웃 비트(외곽선·그림자·양각·첨자)를 잘못 읽어
+/// 모든 줄에 줄이 그어지던 문제의 재발 방지.
+#[test]
+fn ordinary_text_has_no_lines() {
+    let doc = open(&sample("notice.hwp")).expect("여는 데 실패");
+    let mut plain = 0;
+    let mut decorated = 0;
+    for para in paras(&doc) {
+        for run in &para.runs {
+            if run.style.underline || run.style.strike {
+                decorated += 1;
+            } else {
+                plain += 1;
+            }
+        }
+    }
+    assert!(plain > decorated * 10, "밑줄/취소선 조각 {decorated}, 보통 조각 {plain}");
+}
+
 #[test]
 fn hwp_table_cell_formatting() {
     let doc = open(&sample("notice.hwp")).expect("여는 데 실패");

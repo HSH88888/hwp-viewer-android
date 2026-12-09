@@ -37,6 +37,9 @@ public class RunUnitTests {
         layoutTests();
         justifyTests();
         styleTests();
+        pageSizeTests();
+        spreadTests();
+        paragraphMarginTests();
         hitTests();
         searchTests();
         System.out.println(failures == 0 ? "모두 통과" : ("실패 " + failures + "건"));
@@ -397,6 +400,110 @@ public class RunUnitTests {
                 + spacing + (fixed ? ",\"lsf\":true" : "") + ",\"size\":11,\"runs\":[{\"t\":\"" + text
                 + "\",\"size\":11,\"bold\":false,\"italic\":false,\"under\":false,\"strike\":false,"
                 + "\"color\":\"#000000\",\"sans\":false,\"pg\":false}]}]}";
+    }
+
+    /** `[폭 맞춤]` · `[높이 맞춤]` 쪽 크기 계산 (DocView.buildLayout 과 같은 규칙). */
+    static void pageSizeTests() {
+        float ratio = 84188f / 59528f; // A4
+        // 폭 맞춤 — 쪽 가로가 화면 가로와 같고, 세로는 비율대로.
+        float[] fitWidth = Layout.pageSize(400f, ratio, 1, 8f, 900f, false);
+        check("fit width fills screen", Math.abs(fitWidth[0] - 400f) < 0.01f, String.valueOf(fitWidth[0]));
+        check("fit width keeps ratio", Math.abs(fitWidth[1] - 400f * ratio) < 0.5f, String.valueOf(fitWidth[1]));
+
+        // 높이 맞춤 — 쪽 높이가 화면 높이와 같고, 가로도 그 비율만큼 좁아져 잘리지 않습니다.
+        float[] fitHeight = Layout.pageSize(600f, ratio, 1, 8f, 800f, true);
+        check("fit height fills screen", Math.abs(fitHeight[1] - 800f) < 0.01f, String.valueOf(fitHeight[1]));
+        check("fit height narrows width", fitHeight[0] <= 600f
+                && Math.abs(fitHeight[0] - 800f / ratio) < 0.5f, String.valueOf(fitHeight[0]));
+        check("fit height keeps ratio", Math.abs(fitHeight[1] / fitHeight[0] - ratio) < 0.01f,
+                (fitHeight[1] / fitHeight[0]) + " vs " + ratio);
+
+        // 두 쪽 — 쪽 폭이 (화면 폭 - 사이틈) / 2, 높이도 그만큼 작아집니다.
+        float[] spread = Layout.pageSize(800f, ratio, 2, 10f, 0f, false);
+        check("spread halves width", Math.abs(spread[0] - 395f) < 0.01f, String.valueOf(spread[0]));
+        check("spread page narrower than screen", spread[0] < 800f, "");
+        // 높이 맞춤 + 두 쪽 — 두 쪽 모두 화면 높이 안에 들어옵니다.
+        float[] spreadFit = Layout.pageSize(1000f, ratio, 2, 10f, 700f, true);
+        check("spread fit height bound", spreadFit[1] <= 700f + 0.01f, String.valueOf(spreadFit[1]));
+        check("spread fit fits twice", (spreadFit[0] * 2 + 10f) <= 1000f + 0.01f, String.valueOf(spreadFit[0]));
+    }
+
+    /** 두 쪽 보기 배치 — 왼쪽·오른쪽 나란히, 다음 줄은 아래로. */
+    static void spreadTests() {
+        StringBuilder json = new StringBuilder("{\"ok\":true,\"handle\":1,\"format\":\"hwp\",\"blocks\":[");
+        for (int i = 0; i < 40; i++) {
+            if (i > 0) {
+                json.append(',');
+            }
+            json.append("{\"type\":\"p\",\"path\":\"b").append(i)
+                    .append("\",\"align\":\"left\",\"ls\":160,\"runs\":[{\"t\":\"문단 ")
+                    .append(i).append(" 가나다\",\"size\":10.0,\"bold\":false}]}");
+        }
+        json.append("]}");
+        Doc doc = Doc.parse(json.toString());
+        Layout layout = buildLayout(doc, 200f, 140f);
+        int pages = layout.pages.size();
+        check("spread has pages", pages >= 2, String.valueOf(pages));
+        layout.arrangeColumns(2, 10f);
+        Layout.Page left = layout.pages.get(0);
+        Layout.Page right = layout.pages.get(1);
+        check("spread left at zero", Math.abs(left.left) < 0.01f, String.valueOf(left.left));
+        check("spread right beside", Math.abs(right.left - (layout.pageWidth + 10f)) < 0.01f,
+                String.valueOf(right.left));
+        check("spread same row", Math.abs(left.top - right.top) < 0.01f, left.top + "/" + right.top);
+        check("spread row width", Math.abs(layout.rowWidth(2, 10f) - (layout.pageWidth * 2 + 10f)) < 0.01f,
+                String.valueOf(layout.rowWidth(2, 10f)));
+        if (pages >= 3) {
+            Layout.Page third = layout.pages.get(2);
+            check("spread third wraps", Math.abs(third.left) < 0.01f, String.valueOf(third.left));
+            check("spread third below", third.top > left.top + layout.pageHeight - 1f, String.valueOf(third.top));
+        }
+        // 오른쪽 쪽을 탭하면 오른쪽 쪽 문단이 잡혀야 합니다(왼쪽 쪽 좌표로는 잡히지 않음).
+        Layout.Target onRight = layout.targetAt(right.left + layout.padLeft + 2f,
+                right.top + layout.bodyTop + 2f);
+        Layout.Target onLeft = layout.targetAt(layout.padLeft + 2f,
+                left.top + layout.bodyTop + 2f);
+        check("spread hit right page", onRight != null, "오른쪽 쪽 탭");
+        check("spread hit left page", onLeft != null, "왼쪽 쪽 탭");
+        check("spread hit different paragraphs", onRight != null && onLeft != null
+                && !onRight.path.equals(onLeft.path), onRight == null ? "" : onRight.path + " / " + onLeft.path);
+        int overflow = 0;
+        for (Layout.Page item : layout.pages) {
+            for (Layout.Box box : item.boxes) {
+                if (box.x + box.width > item.width + 0.5f) {
+                    overflow++;
+                }
+            }
+        }
+        check("spread boxes inside page", overflow == 0, overflow + "건");
+        // 다시 한 쪽으로 — 원래대로 위에서 아래로 쌓입니다.
+        layout.arrangeColumns(1, 10f);
+        check("single column stacked", layout.pages.get(1).top >= layout.pages.get(0).top + layout.pageHeight,
+                String.valueOf(layout.pages.get(1).top));
+        check("single column no left", Math.abs(layout.pages.get(1).left) < 0.01f, "");
+    }
+
+    /** 문단 왼쪽 여백과 첫 줄 들여쓰기(음수는 내어쓰기). */
+    static void paragraphMarginTests() {
+        Doc doc = Doc.parse("{\"ok\":true,\"handle\":1,\"format\":\"hwp\",\"page\":{\"w\":59528,\"h\":84188,\"left\":0,\"right\":0,\"top\":0,\"bottom\":0},\"blocks\":["
+                + "{\"type\":\"p\",\"path\":\"b0\",\"align\":\"left\",\"ls\":160,\"ml\":1000,\"indent\":-1000,"
+                + "\"runs\":[{\"t\":\"\u2460 \uBCF8 \uD2B9\uC218\uC870\uAC74\uC758 \uB0B4\uC6A9\uC740 \uAE38\uACE0 \uB2E4\uC74C \uC904\uC774 \uB4E4\uC5B4\uAC04\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\uB2E4\",\"size\":10.0,\"bold\":false}]}]}");
+        Layout layout = buildLayout(doc, 240f, 400f);
+        List<Layout.Line> lines = new ArrayList<>();
+        for (Layout.Page page : layout.pages) {
+            for (Layout.Box box : page.boxes) {
+                if (box instanceof Layout.LineBox) {
+                    lines.add(((Layout.LineBox) box).line);
+                }
+            }
+        }
+        check("margin wraps", lines.size() > 1, String.valueOf(lines.size()));
+        // 내어쓰기 — 첫 줄은 왼쪽 여백에서 밖으로 나가고(페이지 여백까지만), 이어지는 줄은 여백에 섭니다.
+        check("margin left applied", lines.size() > 1 && lines.get(1).x > layout.padLeft + 1f,
+                lines.size() > 1 ? String.valueOf(lines.get(1).x) : "");
+        check("margin hanging first line", lines.get(0).x <= layout.padLeft + 0.5f,
+                String.valueOf(lines.get(0).x));
+        check("margin stays inside page", lines.get(0).x >= layout.padLeft - 0.5f, "");
     }
 
     static void styleTests() {

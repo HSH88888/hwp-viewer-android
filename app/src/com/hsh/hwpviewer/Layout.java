@@ -168,6 +168,9 @@ public final class Layout {
         public final List<Box> boxes = new ArrayList<>();
         /** 쪽 위쪽이 문서 전체에서 놓이는 y (화면 그리기용). */
         public float top;
+        /** 쪽 왼쪽이 문서 전체에서 놓이는 x — 두 쪽 보기에서 오른쪽 쪽이 씁니다. */
+        public float left;
+        public float width;
         public float height;
     }
 
@@ -266,6 +269,7 @@ public final class Layout {
         bodyTop = padTop;
 
         Page page = new Page();
+        page.width = pageWidth;
         page.height = pageHeight;
         float y = 0f;
         float bodyHeight = contentHeight();
@@ -282,17 +286,23 @@ public final class Layout {
                     y += before;
                 }
                 List<Line> lines = wrapParagraph(para, contentWidth());
+                float leftMargin = Math.max(0f, hwp(para.marginLeft));
                 for (Line line : lines) {
                     if (y + line.height > bodyHeight && y > 0f) {
                         page = addPage(page);
                         y = 0f;
                     }
-                    line.x = padLeft + line.indent;
+                    // 문단 왼쪽 여백 + 첫 줄 들여쓰기(음수면 내어쓰기).
+                    float lineLeft = padLeft + leftMargin + line.indent;
+                    if (lineLeft < padLeft) {
+                        lineLeft = padLeft;
+                    }
+                    line.x = lineLeft;
                     line.y = y;
                     LineBox box = new LineBox(line);
-                    box.x = padLeft + line.indent;
+                    box.x = lineLeft;
                     box.y = y;
-                    box.width = contentWidth() - line.indent;
+                    box.width = padLeft + contentWidth() - lineLeft;
                     box.height = line.height;
                     page.boxes.add(box);
                     y += line.height;
@@ -367,16 +377,74 @@ public final class Layout {
         if (!page.boxes.isEmpty() || pages.isEmpty()) {
             addPage(page);
         }
-        float top = 0f;
-        for (Page item : pages) {
-            item.top = top;
-            top += item.height + 14f;
+        arrangeColumns(1, 0f);
+    }
+
+    /**
+     * 보기 방식에 따른 쪽 크기 — `[폭 맞춤]` 은 쪽 가로를 화면 가로에, `[높이 맞춤]` 은
+     * 쪽 하나가 화면 높이에 통째로 들어오게 맞춥니다. `[2쪽]` 이면 쪽 폭을 반으로 나눕니다.
+     *
+     * @return {쪽 폭, 쪽 높이}
+     */
+    public static float[] pageSize(float availableWidth, float ratio, int columns, float gutter,
+                                   float viewportHeight, boolean fitHeight) {
+        int cols = Math.max(1, Math.min(2, columns));
+        float width = Math.max(120f, availableWidth);
+        float column = cols == 2 ? (width - gutter) / 2f : width;
+        column = Math.max(120f, column);
+        float pageW = column;
+        float pageH = pageW * ratio;
+        if (fitHeight && viewportHeight > 0f) {
+            float room = Math.max(80f, viewportHeight);
+            float byHeight = room / ratio;
+            if (byHeight < pageW) {
+                pageW = byHeight;
+                pageH = room;
+            }
+        }
+        return new float[]{Math.max(120f, pageW), Math.max(80f, pageH)};
+    }
+
+    /**
+     * 쪽들을 화면에 늘어놓습니다.
+     *
+     * `columns = 1` 이면 위에서 아래로 한 줄로, `2` 면 폴드 펼친 화면처럼 왼쪽·오른쪽에
+     * 나란히 놓습니다. 쪽 폭·높이는 그대로이고 자리(top·left)만 잡습니다.
+     */
+    public void arrangeColumns(int columns, float gutter) {
+        int cols = Math.max(1, Math.min(2, columns));
+        if (cols == 1) {
+            float top = 0f;
+            for (Page page : pages) {
+                page.left = 0f;
+                page.top = top;
+                top += page.height + PAGE_GAP;
+            }
+            return;
+        }
+        float rowHeight = pageHeight + PAGE_GAP;
+        for (int i = 0; i < pages.size(); i++) {
+            Page page = pages.get(i);
+            page.left = (i % cols) * (pageWidth + gutter);
+            page.top = (i / cols) * rowHeight;
         }
     }
 
+    /** 두 쪽 보기에서 두 쪽을 담는 폭. */
+    public float rowWidth(int columns, float gutter) {
+        int cols = Math.max(1, Math.min(2, columns));
+        return pageWidth * cols + gutter * (cols - 1);
+    }
+
+    public static final float PAGE_GAP = 14f;
+
     private Page addPage(Page page) {
+        if (page.width <= 0f) {
+            page.width = pageWidth;
+        }
         pages.add(page);
         Page next = new Page();
+        next.width = pageWidth;
         next.height = pageHeight;
         return next;
     }
@@ -385,8 +453,11 @@ public final class Layout {
         if (pages.isEmpty()) {
             return pageHeight;
         }
-        Page last = pages.get(pages.size() - 1);
-        return last.top + last.height;
+        float bottom = 0f;
+        for (Page page : pages) {
+            bottom = Math.max(bottom, page.top + page.height);
+        }
+        return bottom;
     }
 
     /** 머리말이 놓이는 y (쪽 위에서). */
@@ -534,9 +605,13 @@ public final class Layout {
             }
             out.add(current);
         }
-        // 들여쓰기는 첫 줄에만 붙입니다(음수면 내어쓰기).
+        // 들여쓰기는 첫 줄에만 붙입니다. 음수면 내어쓰기 — 왼쪽 여백만큼만 나갑니다.
         if (!out.isEmpty()) {
-            out.get(0).indent = indent > 0f ? indent : 0f;
+            float first = indent;
+            if (first < 0f) {
+                first = Math.max(first, -Math.max(0f, hwp(para.marginLeft)));
+            }
+            out.get(0).indent = first;
         }
         for (Line line : out) {
             line.end = line.start + line.text().length();
@@ -904,6 +979,11 @@ public final class Layout {
             if (y < page.top || y > page.top + page.height) {
                 continue;
             }
+            // 두 쪽 보기에서는 쪽마다 왼쪽 자리가 달라집니다.
+            float localX = x - page.left;
+            if (localX < 0f || localX > page.width) {
+                continue;
+            }
             float localY = y - page.top - bodyTop;
             for (Box box : page.boxes) {
                 if (box instanceof LineBox) {
@@ -912,15 +992,15 @@ public final class Layout {
                         Target target = new Target();
                         target.path = line.path;
                         target.left = box.x;
-                        target.top = page.top + box.y;
+                        target.top = page.top + bodyTop + box.y;
                         target.right = box.x + Math.max(box.width, line.width);
-                        target.bottom = page.top + box.y + box.height;
+                        target.bottom = page.top + bodyTop + box.y + box.height;
                         target.text = pathText(line.path);
                         return target;
                     }
                 } else if (box instanceof TableBox) {
                     TableBox table = (TableBox) box;
-                    if (x < table.x || x > table.x + table.width) {
+                    if (localX < table.x || localX > table.x + table.width) {
                         continue;
                     }
                     if (localY < table.y || localY > table.y + table.height) {
@@ -929,15 +1009,15 @@ public final class Layout {
                     for (CellBox cell : table.cells) {
                         float cellLeft = table.x + cell.x;
                         float cellTop = table.y + cell.y;
-                        if (x >= cellLeft && x <= cellLeft + cell.width
+                        if (localX >= cellLeft && localX <= cellLeft + cell.width
                                 && localY >= cellTop && localY <= cellTop + cell.height) {
                             Target target = new Target();
                             target.path = cell.cell.path;
                             target.cell = true;
                             target.left = cellLeft;
-                            target.top = page.top + cellTop;
+                            target.top = page.top + bodyTop + cellTop;
                             target.right = cellLeft + cell.width;
-                            target.bottom = page.top + cellTop + cell.height;
+                            target.bottom = page.top + bodyTop + cellTop + cell.height;
                             target.text = cell.cell.text();
                             return target;
                         }
@@ -951,9 +1031,9 @@ public final class Layout {
                                 target.path = line.path;
                                 target.text = pathText(line.path);
                                 target.left = box.x;
-                                target.top = page.top + frame.y + line.y;
+                                target.top = page.top + bodyTop + frame.y + line.y;
                                 target.right = box.x + box.width;
-                                target.bottom = page.top + frame.y + line.y + line.height;
+                                target.bottom = page.top + bodyTop + frame.y + line.y + line.height;
                                 return target;
                             }
                         }
@@ -970,9 +1050,9 @@ public final class Layout {
                             target.path = line.path;
                             target.text = pathText(line.path);
                             target.left = box.x;
-                            target.top = page.top + box.y;
+                            target.top = page.top + bodyTop + box.y;
                             target.right = box.x + Math.max(box.width, line.width);
-                            target.bottom = page.top + box.y + box.height;
+                            target.bottom = page.top + bodyTop + box.y + box.height;
                             return target;
                         }
                     }

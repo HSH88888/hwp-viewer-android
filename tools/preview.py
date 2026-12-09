@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""미리보기 (v1.1.2) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
+"""미리보기 (v1.1.3) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
 색·치수·문구를 그대로 옮겨 그린 목업입니다.
 
 문서 본문은 **진짜 Rust 코어가 뽑은 결과**(`cargo run --example dump -- --json`)로 그리고,
@@ -15,7 +15,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.2-preview.png")
+OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.3-preview.png")
 SANS = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf"
 SERIF = "/usr/share/fonts/pickle-hwp/NotoSerifCJKkr-Regular.otf"
 # 굵은 글꼴 파일이 따로 없어 같은 글꼴로 그립니다(모양은 같고 굵기만 다름).
@@ -523,30 +523,35 @@ def draw_items(d, view, items, x0, y0, ink, line_color, dark, page_number, selec
                     ly += height
 
 
-def draw_doc(d, view, box, dark, page_index=0, selected=None):
+def draw_page_at(d, view, x0, y0, width, dark, page_index, selected=None, room=None):
+    """쪽 하나를 (x0, y0) 에 그립니다 — 미리보기의 두 쪽 보기가 나란히 놓을 수 있게."""
     paper = DARK_PAPER if dark else PAPER
     ink = DARK_INK if dark else INK
     line_color = DARK_LINE if dark else LINE
     sub = DARK_SUB if dark else SUB
-    x0, y0, width, room = box
     height = view.height
-    d.rectangle([P(x0), P(y0), P(x0 + width), P(y0 + room)], fill=(DARK_DESK if dark else DESK))
+    if room is None:
+        room = height
+    rect(d, (x0 + 2, y0 + 3, x0 + width + 2, y0 + height + 3), 0,
+         (0, 0, 0, 90) if dark else (0, 0, 0, 25))
+    rect(d, (x0, y0, x0 + width, y0 + height), 0, paper, line_color, 1)
+    draw_items(d, view, view.header, x0, y0 + view.header_y, ink, line_color, dark, page_index + 1)
+    draw_items(d, view, view.footer, x0, y0 + view.footer_y, ink, line_color, dark, page_index + 1)
+    draw_items(d, view, view.pages[page_index], x0, y0 + view.pad_t, ink, line_color, dark,
+               page_index + 1, selected, room=height - view.pad_b)
+    if view.doc.get("pageNumber"):
+        text(d, (x0 + width / 2, y0 + height - view.pad_b * 1.6), str(page_index + 1), 9, sub, SERIF, "ms")
 
+
+def draw_doc(d, view, box, dark, page_index=0, selected=None):
+    x0, y0, width, room = box
+    d.rectangle([P(x0), P(y0), P(x0 + width), P(y0 + room)], fill=(DARK_DESK if dark else DESK))
     # 이어지는 쪽까지 그려 스크롤한 화면처럼 보이게 합니다.
     offset = 0.0
     index = page_index
     while index < len(view.pages) and offset < room:
-        top = y0 + offset
-        rect(d, (x0 + 2, top + 3, x0 + width + 2, top + height + 3), 0,
-             (0, 0, 0, 90) if dark else (0, 0, 0, 25))
-        rect(d, (x0, top, x0 + width, top + height), 0, paper, line_color, 1)
-        draw_items(d, view, view.header, x0, top + view.header_y, ink, line_color, dark, index + 1)
-        draw_items(d, view, view.footer, x0, top + view.footer_y, ink, line_color, dark, index + 1)
-        draw_items(d, view, view.pages[index], x0, top + view.pad_t, ink, line_color, dark,
-                   index + 1, selected, room=height - view.pad_b)
-        if view.doc.get("pageNumber"):
-            text(d, (x0 + width / 2, top + height - view.pad_b * 1.6), str(index + 1), 9, sub, SERIF, "ms")
-        offset += height + 14
+        draw_page_at(d, view, x0, y0 + offset, width, dark, index, selected)
+        offset += view.height + 14
         index += 1
 
 
@@ -555,8 +560,8 @@ def draw_top_bar(d, view, dark, title, file_name, mode=False):
     sub = DARK_SUB if dark else SUB
     width = view["width"]
     text(d, (18, 30), "←", 22, ink, SANS, "lm")
-    text(d, (44, 22), title, 14.5, ink, SANS_BOLD)
-    text(d, (44, 40), file_name, 10.5, sub, SANS)
+    text(d, (44, 18), title, 14, ink, SANS_BOLD, "la")
+    text(d, (44, 40), file_name, 9.5, sub, SANS, "la")
     # 편집 / 읽기
     fill = (DARK_ACCENT_SOFT if dark else ACCENT_SOFT) if mode else (DARK_CARD if dark else CARD)
     stroke = (DARK_ACCENT if dark else ACCENT) if mode else (DARK_LINE if dark else LINE)
@@ -568,25 +573,46 @@ def draw_top_bar(d, view, dark, title, file_name, mode=False):
     text(d, (width - 28, 29), "주간" if dark else "야간", 12.5, ink, SANS, "mm")
 
 
-def draw_read_bar(d, view, dark, active=1):
+def chip(d, dark, x, y, w, h, label, active=False, ink=None):
+    ink = ink if ink is not None else (DARK_INK if dark else INK)
+    rect(d, (x, y, x + w, y + h), 8,
+         (DARK_ACCENT_SOFT if dark else ACCENT_SOFT) if active else (DARK_CARD if dark else CARD),
+         (DARK_ACCENT if dark else ACCENT) if active else (DARK_LINE if dark else LINE), 1)
+    text(d, (x + w / 2, y + h / 2), label, 12,
+         (DARK_ACCENT if dark else ACCENT) if active else ink, SANS, "mm")
+
+
+def draw_read_bar(d, view, dark, active=1, fit="폭 맞춤", columns=1):
+    """읽기 도구줄 — 작게/보통/크게 · 폭 맞춤/높이 맞춤 · 1쪽/2쪽 · 검색 · 복사 · PDF · HWPX.
+
+    화면이 좁으면 도구줄은 가로로 밀려 보이고, 어떤 버튼도 잘리지 않습니다.
+    """
     ink = DARK_INK if dark else INK
     width = view["width"]
     x = 10
-    for index, chip in enumerate(("작게", "보통", "크게")):
-        selected = index == active
-        rect(d, (x, 52, x + 48, 84), 8,
-             (DARK_ACCENT_SOFT if dark else ACCENT_SOFT) if selected else (DARK_CARD if dark else CARD),
-             (DARK_ACCENT if dark else ACCENT) if selected else (DARK_LINE if dark else LINE), 1)
-        text(d, (x + 24, 68), chip, 12,
-             (DARK_ACCENT if dark else ACCENT) if selected else ink, SANS, "mm")
+    for index, label in enumerate(("작게", "보통", "크게")):
+        if x + 48 > width - 6:
+            return
+        chip(d, dark, x, 52, 48, 32, label, index == active, ink)
         x += 54
     x += 8
+    if x + 76 <= width - 6:
+        chip(d, dark, x, 52, 76, 32, fit, fit != "폭 맞춤", ink)
+        x += 82
+    if x + 52 <= width - 6 and view.get("wide"):
+        chip(d, dark, x, 52, 52, 32, "2쪽" if columns >= 2 else "1쪽", columns >= 2, ink)
+        x += 58
+    x += 8
+    hidden = False
     for label, w in (("검색", 70), ("복사", 58), ("PDF로 저장", 88), ("HWPX로 저장", 96)):
         if x + w > width - 6:
+            hidden = True
             break
-        rect(d, (x, 52, x + w, 84), 8, DARK_CARD if dark else CARD, DARK_LINE if dark else LINE, 1)
-        text(d, (x + w / 2, 68), label, 12, ink, SANS, "mm")
+        chip(d, dark, x, 52, w, 32, label, False, ink)
         x += w + 6
+    if hidden and x + 26 <= width - 6:
+        # 화면이 좁으면 이 줄은 가로로 밀려 보입니다 — 버튼이 잘리는 대신 말줄임만 남습니다.
+        text(d, (x + 6, 68), "…", 14, ink, SANS, "lm")
 
 
 def draw_edit_bar(d, view, dark, active=None):
@@ -656,28 +682,72 @@ def panel_home():
 
 
 def panel_document(data, page_index, title, file_name, status, page_label=None, dark=False, edit=False,
-                   selected=None, active=None, footnote=None, font_scale=1.0):
+                   selected=None, active=None, footnote=None, font_scale=1.0,
+                   fit="폭 맞춤", columns=1):
     view = {"width": PANEL_W, "height": PANEL_H}
     img = Image.new("RGBA", (PANEL_W * K, PANEL_H * K), (DARK_DESK if dark else DESK) + (255,))
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=(DARK_DESK if dark else DESK))
-    built = build_page(View(data, PANEL_W - 20, (PANEL_W - 20) / 420.0 * 1.45, font_scale))
+    top = 96
+    footnote_h = 40 if footnote else 0
+    status_y = PANEL_H - footnote_h - 22
+    room = status_y - top - 10
+    avail = PANEL_W - 20
+    built = build_page(View(data, avail, avail / 420.0 * 1.45, font_scale))
+    if fit == "높이 맞춤":
+        # 쪽 하나가 화면 높이에 통째로 들어오게 — 가로를 그 비율만큼 좁혀 가운데에 놓습니다.
+        if built.height > room:
+            narrow = room / (built.height / built.width)
+            built = build_page(View(data, narrow, narrow / 420.0 * 1.45, font_scale))
     if page_label is None:
         page_label = "%d / %d 쪽" % (page_index + 1, len(built.pages))
-    top = 96
-    room = PANEL_H - top - (84 if footnote else 40)
-    draw_doc(d, built, (10, top, PANEL_W - 20, room), dark, page_index=page_index, selected=selected)
+    x0 = 10 + max(0.0, (avail - built.width) / 2.0)
+    d.rectangle([P(6), P(top - 6), P(PANEL_W - 6), P(top + room + 6)], fill=(DARK_DESK if dark else DESK))
+    draw_page_at(d, built, x0, top, built.width, dark, page_index, selected)
     draw_top_bar(d, view, dark, title, file_name, mode=edit)
     if edit:
         draw_edit_bar(d, view, dark, active)
     else:
-        draw_read_bar(d, view, dark, 0 if font_scale < 0.85 else 1)
-    draw_status(d, view, dark, status, page_label, PANEL_H - 20)
+        draw_read_bar(d, view, dark, 0 if font_scale < 0.85 else 1, fit=fit, columns=columns)
+    draw_status(d, view, dark, status, page_label, status_y)
     if footnote:
-        rect(d, (14, PANEL_H - 66, PANEL_W - 14, PANEL_H - 34), 9,
+        rect(d, (14, PANEL_H - 40, PANEL_W - 14, PANEL_H - 10), 9,
              DARK_ACCENT_SOFT if dark else ACCENT_SOFT, DARK_ACCENT if dark else ACCENT, 1)
-        text(d, (PANEL_W / 2, PANEL_H - 50), footnote, 11.5,
+        text(d, (PANEL_W / 2, PANEL_H - 25), footnote, 11.5,
              DARK_ACCENT if dark else ACCENT, SANS, "mm")
+    return img
+
+
+def panel_spread(data, page_index, title, file_name, status, page_label, dark=False, font_scale=1.0):
+    """폴드 펼친 화면 — 두 쪽을 나란히([반반 보기]), 도구줄은 하나도 잘리지 않습니다."""
+    width, height = 1240, 820
+    view = {"width": width, "height": height, "wide": True}
+    img = Image.new("RGBA", (width * K, height * K), (DARK_DESK if dark else DESK) + (255,))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, P(width), P(height)], fill=(DARK_DESK if dark else DESK))
+    top = 96
+    room = height - top - 40
+    gutter = 14.0
+    avail = width - 40.0
+    column = (avail - gutter) / 2.0
+    page_h = room - 10.0
+    ratio = data.get("page", {}).get("h", 84188) / float(data.get("page", {}).get("w", 59528) or 59528)
+    page_w = min(column, page_h / ratio)
+    page_h = page_w * ratio
+    built = build_page(View(data, page_w, page_w / 420.0 * 1.45, font_scale))
+    used = built.width * 2 + gutter
+    left = (width - used) / 2.0
+    d.rectangle([0, P(top), P(width), P(top + room)], fill=(DARK_DESK if dark else DESK))
+    y0 = top + max(0.0, (room - page_h) / 2.0)
+    for column_index in range(2):
+        index = page_index + column_index
+        if index >= len(built.pages):
+            break
+        draw_page_at(d, built, left + column_index * (built.width + gutter), y0,
+                     built.width, dark, index)
+    draw_top_bar(d, view, dark, title, file_name, mode=False)
+    draw_read_bar(d, view, dark, 1, fit="높이 맞춤", columns=2)
+    draw_status(d, view, dark, status, page_label, height - 20)
     return img
 
 
@@ -757,27 +827,28 @@ def caption(img, title, note):
 
 
 def main():
-    rules_hwp = load_doc(os.path.join(HERE, "..", "..", "documents", "seosan-marathon-rules", "회칙(2027).hwp"))
-    notice = load_doc(os.path.join(HERE, "samples", "notice.hwp"))
-    stats = rules_hwp.get("stats", {})
+    rules = load_doc(os.path.join(HERE, "..", "..", "documents", "seosan-marathon-rules", "회칙(2027).hwp"))
+    notice = load_doc(os.path.join(
+        HERE, "..", "..", "downloads",
+        "261202 [경인지역관내] 공무직(보험가입조사원 근로자정보입력원 시설방호원) 채용 공고문.hwp"))
+    notice_stats = notice.get("stats", {})
+    rules_stats = rules.get("stats", {})
 
     frames = [
-        caption(panel_document(rules_hwp, 0, "회칙(2027)", "회칙(2027).hwp",
-                               "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
-                               None, footnote="머리말 띠 아래로 본문 — 겹치지 않음",
-                               font_scale=0.78),
-                "① 1쪽 — 표지만", "표지 표만 놓임 · 회칙 칸 흰 바탕 · 머리말 겹침 없음"),
-        caption(panel_document(rules_hwp, 1, "회칙(2027)", "회칙(2027).hwp",
-                               "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
-                               None, footnote="쪽 나누기 — 제1장은 2쪽부터",
-                               font_scale=0.8),
-                "② 2쪽 — 제1장 총칙", "첫 줄부터 머리말과 겹치지 않음 · 본문은 머리말 아래"),
-        caption(panel_document(rules_hwp, 1, "회칙(2027)", "회칙(2027).hwp",
-                               "HWP · 문단 %d개 · 그림 %d개" % (stats.get("paras", 0), stats.get("images", 0)),
-                               None, footnote="회색 띠 위 글자는 검게 — 원본과 같게",
-                               font_scale=0.62),
-                "③ 머리말·꼬리말 띠", "테두리/배경 아이디를 1부터 세어 칸 색이 제자리로"),
-        caption(panel_icon(), "④ 앱 아이콘", "파랑 ㅎ HWP · mdpi 48 ~ xxxhdpi 192"),
+        caption(panel_document(rules, 1, "회칙(2027)", "회칙(2027).hwp",
+                               "HWP · 문단 %d개 · 그림 %d개" % (rules_stats.get("paras", 0),
+                                                              rules_stats.get("images", 0)),
+                               "2 / 7 쪽", fit="높이 맞춤",
+                               footnote="높이 맞춤 — 한 쪽이 잘리지 않고 다 들어옴",
+                               font_scale=0.95),
+                "① 높이 맞춤 — 본문이 깨끗하게",
+                "없던 취소선·밑줄이 그어지지 않음 · 원본 서식만 그대로"),
+        caption(panel_spread(rules, 4, "회칙(2027)", "회칙(2027).hwp",
+                             "HWP · 문단 %d개 · 그림 %d개" % (rules_stats.get("paras", 0),
+                                                            rules_stats.get("images", 0)),
+                             "5 · 6 / 7 쪽"),
+                "② 폴드 반반 보기 — 두 쪽 나란히",
+                "왼쪽·오른쪽 쪽을 함께 · 위 도구줄 잘림 없음(높이 맞춤 · 2쪽)"),
     ]
     width = sum(frame.width for frame in frames) + P(GAP) * (len(frames) - 1)
     height = max(frame.height for frame in frames)

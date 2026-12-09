@@ -104,6 +104,33 @@ public final class Store {
         prefs(context).edit().putBoolean("dark", dark).apply();
     }
 
+    /** 보기 방식 — 0 폭 맞춤, 1 높이 맞춤. */
+    public static int fitMode(Context context) {
+        return prefs(context).getInt("fitMode", 0);
+    }
+
+    public static void setFitMode(Context context, int mode) {
+        prefs(context).edit().putInt("fitMode", mode).apply();
+    }
+
+    /** 한 번에 보여 줄 쪽 수 — 1 또는 2. */
+    public static int columns(Context context) {
+        return prefs(context).getInt("columns", 1) >= 2 ? 2 : 1;
+    }
+
+    public static void setColumns(Context context, int columns) {
+        prefs(context).edit().putInt("columns", columns >= 2 ? 2 : 1).apply();
+    }
+
+    /** 사용자가 직접 1쪽/2쪽을 골랐는가 — 고르기 전에는 화면 폭을 보고 자동으로 정합니다. */
+    public static boolean columnsPicked(Context context) {
+        return prefs(context).getBoolean("columnsPicked", false);
+    }
+
+    public static void setColumnsPicked(Context context, boolean picked) {
+        prefs(context).edit().putBoolean("columnsPicked", picked).apply();
+    }
+
     public static int fontStep(Context context) {
         return prefs(context).getInt("fontStep", 1);
     }

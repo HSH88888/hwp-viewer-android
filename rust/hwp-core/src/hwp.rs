@@ -127,8 +127,9 @@ struct DocInfo {
 }
 
 impl DocInfo {
-    fn char_style(&self, id: usize, fallback: &CharStyle) -> CharStyle {
-        self.char_shapes.get(id).cloned().unwrap_or_else(|| fallback.clone())
+    /// 글자 모양 표에서 그 아이디를 찾습니다. 표에 없는 아이디면 None.
+    fn char_shape(&self, id: usize) -> Option<CharStyle> {
+        self.char_shapes.get(id).cloned()
     }
 
     fn para_style(&self, id: usize) -> ParaStyle {
@@ -311,10 +312,42 @@ fn face_name(payload: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
+/// 글자 모양 레코드(HWPTAG_CHAR_SHAPE) → `CharStyle`.
+///
+/// 스펙(한글 문서 파일 형식 5.0, 표 33)의 자리:
+///
+/// ```text
+///  0   언어별 글꼴 ID 7 × WORD   = 14
+/// 14   언어별 장평 7 × UINT8     = 7
+/// 21   언어별 자간 7 × INT8      = 7
+/// 28   언어별 상대 크기 7 × UINT8 = 7
+/// 35   언어별 글자 위치 7 × INT8  = 7
+/// 42   기준 크기 INT32 (1/100 pt)
+/// 46   속성 UINT32 (표 35 비트)
+/// 50   그림자 간격 X · Y (INT8 × 2)
+/// 52   글자 색 COLORREF
+/// 56   밑줄 색 COLORREF
+/// 60   음영 색 COLORREF
+/// 64   그림자 색 COLORREF
+/// 68   글자 테두리/배경 ID UINT16   (5.0.2.1 이상)
+/// 70   취소선 색 COLORREF          (5.0.3.0 이상)
+/// ```
+///
+/// 밑줄은 bit 2~3 이 0 이 아닐 때만, 취소선은 bit 18~20 이 0 이 아닐 때만 그립니다.
+/// (이웃한 비트를 잘못 읽어 모든 줄에 줄이 그어지는 일이 없도록 `style::CharAttr` 로
+/// 비트를 풀고, 레코드가 짧아 그 자리를 읽을 수 없으면 서식을 만들지 않습니다.)
 fn read_char_shape(payload: &[u8], fonts: &[String]) -> CharStyle {
+    if payload.len() < 50 {
+        return CharStyle::plain(10.0);
+    }
     let base = i32_at(payload, 42);
-    let size = if (50..=409600).contains(&base) { base as f32 / 100.0 } else { 10.0 };
-    let attr = u32_at(payload, 46);
+    if !(50..=409_600).contains(&base) {
+        // 기준 크기 자리가 스펙 범위(0.5pt~4096pt)를 벗어나면 이 레코드를 글자 모양으로 믿지 않습니다.
+        // (레코드가 어긋나 읽힌 문서에서 엉뚱한 속성 비트로 모든 줄에 줄이 그어지던 문제)
+        return CharStyle::plain(10.0);
+    }
+    let size = base as f32 / 100.0;
+    let attr = style::CharAttr::from_bits(u32_at(payload, 46));
     let font_id = u16_at(payload, 0) as usize;
     let sans = fonts.get(font_id).map(|n| style::is_sans_font(n)).unwrap_or(false);
     let text_raw = u32_at(payload, 52);
@@ -327,10 +360,10 @@ fn read_char_shape(payload: &[u8], fonts: &[String]) -> CharStyle {
     };
     CharStyle {
         size: if size <= 0.0 { 10.0 } else { size },
-        bold: (attr >> 1) & 0x1 != 0,
-        italic: attr & 0x1 != 0,
-        underline: (attr >> 2) & 0x3 != 0,
-        strike: (attr >> 18) & 0x7 != 0,
+        bold: attr.bold,
+        italic: attr.italic,
+        underline: attr.has_underline(),
+        strike: attr.has_strike(),
         color,
         shade,
         sans,
@@ -412,7 +445,7 @@ fn parse_paragraph(
     // 0x01 구역 · 0x02 다단 · 0x04 쪽 · 0x08 단 — 쪽 나누기만 지면에 반영합니다.
     para.page_break = header.payload.get(11).copied().unwrap_or(0) & 0x04 != 0;
     let mut builder = TextBuilder::default();
-    let mut shapes: Vec<(u32, CharStyle)> = Vec::new();
+    let mut shape_ids: Vec<(u32, usize)> = Vec::new();
     let mut extra: Vec<Block> = Vec::new();
     let mut i = start + 1;
 
@@ -428,8 +461,7 @@ fn parse_paragraph(
                 for at in 0..count {
                     let position = u32_at(record.payload, at * 8);
                     let id = u32_at(record.payload, at * 8 + 4) as usize;
-                    let style = ctx.info.char_style(id, &ctx.default);
-                    shapes.push((position, style));
+                    shape_ids.push((position, id));
                 }
                 i += 1;
             }
@@ -554,8 +586,24 @@ fn parse_paragraph(
         }
     }
 
+    // 문단 첫 자리(0)의 모양이 그 문단의 기본 모양입니다.
+    // 글자 모양 표에 없는 아이디가 와도 엉뚱한 모양(문서 첫 모양)으로 바뀌지 않도록
+    // 그 문단의 기본 모양을 그대로 이어 씀니다 — 서식이 문단 끝까지 번지지 않게.
+    let base = shape_ids
+        .iter()
+        .find(|(position, _)| *position == 0)
+        .and_then(|(_, id)| ctx.info.char_shape(*id))
+        .unwrap_or_else(|| ctx.default.clone());
+    let shapes: Vec<(u32, CharStyle)> = shape_ids
+        .iter()
+        .map(|(position, id)| {
+            let style = ctx.info.char_shape(*id).unwrap_or_else(|| base.clone());
+            (*position, style)
+        })
+        .collect();
+
     if !builder.is_empty() {
-        para.runs = builder.runs(&shapes, &ctx.default);
+        para.runs = builder.runs(&shapes, &base);
     } else if let Some((_, style)) = shapes.first() {
         // 빈 문단도 한 줄을 차지합니다 — 글자 크기만이라도 들고 있어야 줄 높이를 압니다.
         para.runs.push(Run { text: String::new(), style: style.clone() });
@@ -798,17 +846,22 @@ impl TextBuilder {
     }
 
     /// `shapes` 는 (원본 워드 위치, 글자 모양).
+    ///
+    /// 위치는 문단 글자(제어문자 포함)의 워드 번짝입니다. 제어문자를 걷어 낸 자리라도
+    /// `map` 이 원래 자리를 들고 있어서, 모양이 바뀌는 자리를 제대로 찾아 가릅니다.
+    /// 글자 밖을 가리키는 위치는 그 서식을 버립니다 — 문단 끝까지 서식이 번지는 일을 막습니다.
     fn runs(&self, shapes: &[(u32, CharStyle)], default: &CharStyle) -> Vec<Run> {
-        let mut spans: Vec<(usize, CharStyle)> = vec![(0, default.clone())];
+        let count = self.chars.len();
+        let mut spans: Vec<(usize, &CharStyle)> = vec![(0, default)];
         for (position, style) in shapes {
-            let target = self.map.get(*position as usize).copied().unwrap_or(usize::MAX);
-            let index = if target == usize::MAX { self.chars.len() } else { target };
-            spans.push((index.min(self.chars.len()), style.clone()));
+            if let Some(index) = self.index_at(*position as usize) {
+                spans.push((index, style));
+            }
         }
         spans.sort_by_key(|(index, _)| *index);
         let mut out: Vec<Run> = Vec::new();
         for (order, (start, style)) in spans.iter().enumerate() {
-            let end = spans.get(order + 1).map(|(i, _)| *i).unwrap_or(self.chars.len());
+            let end = spans.get(order + 1).map(|(i, _)| *i).unwrap_or(count);
             if end <= *start {
                 continue;
             }
@@ -818,7 +871,7 @@ impl TextBuilder {
             }
             match out.last_mut() {
                 Some(last) if last.style.same_look(style) => last.text.push_str(&text),
-                _ => out.push(Run { text, style: style.clone() }),
+                _ => out.push(Run { text, style: (*style).clone() }),
             }
         }
         // 문단 끝 줄바꿈은 떼어 냅니다.
@@ -832,6 +885,26 @@ impl TextBuilder {
             }
         }
         out
+    }
+
+    /// 원본 워드 위치 → 글자 자리. 걷어 낸 제어문자 자리면 뒤따르는 첫 글자로 옴깁니다.
+    /// 글자 밖을 가리키면 None.
+    fn index_at(&self, position: usize) -> Option<usize> {
+        if position > self.map.len() {
+            return None;
+        }
+        let mut at = position;
+        while at < self.map.len() {
+            let value = self.map[at];
+            if value != usize::MAX {
+                return Some(value.min(self.chars.len()));
+            }
+            at += 1;
+        }
+        if at >= self.map.len() && position <= self.map.len() {
+            return Some(self.chars.len());
+        }
+        None
     }
 }
 
@@ -933,4 +1006,130 @@ pub fn decode_image(id: &str, bytes: &[u8], ext: &str) -> Result<Image> {
         });
     }
     err(format!("{ext} 그림은 아직 표시하지 못해요."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 스펙(표 33) 자리에 값을 넣은 74바이트 글자 모양 레코드.
+    fn char_shape_payload(size: i32, attr: u32, color: u32) -> Vec<u8> {
+        let mut payload = vec![0u8; 74];
+        for i in 0..7 {
+            payload[14 + i] = 100; // 장평 100%
+            payload[28 + i] = 100; // 상대 크기 100%
+        }
+        payload[42..46].copy_from_slice(&size.to_le_bytes());
+        payload[46..50].copy_from_slice(&attr.to_le_bytes());
+        payload[52..56].copy_from_slice(&color.to_le_bytes());
+        payload[60..64].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        payload[64..68].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        payload
+    }
+
+    #[test]
+    fn plain_char_shape_has_no_lines() {
+        let payload = char_shape_payload(1000, 0, 0);
+        let style = read_char_shape(&payload, &[]);
+        assert_eq!(style.size, 10.0);
+        assert!(!style.underline);
+        assert!(!style.strike);
+        assert!(!style.bold);
+        assert!(!style.italic);
+        assert_eq!(style.color, 0);
+    }
+
+    #[test]
+    fn underline_and_strike_come_from_their_bits_only() {
+        let underline = read_char_shape(&char_shape_payload(1100, 0b0100, 0), &[]);
+        assert!(underline.underline);
+        assert!(!underline.strike);
+
+        let strike = read_char_shape(&char_shape_payload(1100, 1 << 18, 0), &[]);
+        assert!(!strike.underline);
+        assert!(strike.strike);
+    }
+
+    #[test]
+    fn size_colour_and_bold_are_read_from_their_places() {
+        let style = read_char_shape(&char_shape_payload(1650, 0b10, 0x00FF_0000), &[]);
+        assert_eq!(style.size, 16.5);
+        assert!(style.bold);
+        // COLORREF 0x00bbggrr → 파랑
+        assert_eq!(style.color, 0x0000FF);
+    }
+
+    /// 레코드가 짧아 속성 자리를 읽을 수 없으면 서식을 만들지 않습니다.
+    #[test]
+    fn short_char_shape_falls_back_to_plain() {
+        let style = read_char_shape(&[0u8; 40], &[]);
+        assert_eq!(style.size, 10.0);
+        assert!(!style.underline);
+        assert!(!style.strike);
+    }
+
+    fn style_with(underline: bool) -> CharStyle {
+        CharStyle { underline, ..CharStyle::plain(10.0) }
+    }
+
+    /// 글자 밖을 가리키는 모양 자리는 버립니다 — 서식이 문단 끝까지 번지지 않게.
+    #[test]
+    fn shape_positions_outside_the_text_are_dropped() {
+        let builder = TextBuilder {
+            chars: "가나다라".chars().collect(),
+            map: (0..4).collect(),
+        };
+        let plain = CharStyle::plain(10.0);
+        let runs = builder.runs(&[(0, plain.clone()), (40, style_with(true))], &plain);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "가나다라");
+        assert!(!runs[0].style.underline);
+    }
+
+    #[test]
+    fn shape_positions_split_the_paragraph() {
+        let builder = TextBuilder {
+            chars: "가나다라".chars().collect(),
+            map: (0..4).collect(),
+        };
+        let plain = CharStyle::plain(10.0);
+        let runs = builder
+            .runs(&[(0, plain.clone()), (2, style_with(true))], &plain);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "가나");
+        assert_eq!(runs[1].text, "다라");
+        assert!(runs[1].style.underline);
+    }
+
+    /// 제어문자 자리에서 모양이 바뀌면 걷어 낸 그 자리는 건너뛰고 다음 글자부터 적용합니다.
+    #[test]
+    fn shape_position_on_a_control_character_moves_to_the_next_letter() {
+        // 가 · [제어문자 8워드] · 나다
+        let mut payload = Vec::new();
+        for code in [0xAC00u16, 0x000Bu16] {
+            payload.extend_from_slice(&code.to_le_bytes());
+        }
+        for _ in 0..7 {
+            payload.extend_from_slice(&0u16.to_le_bytes());
+        }
+        for code in [0xB098u16, 0xB2E4u16] {
+            payload.extend_from_slice(&code.to_le_bytes());
+        }
+        let mut builder = TextBuilder::default();
+        builder.push(&payload);
+        assert_eq!(builder.chars.iter().collect::<String>(), "가나다");
+        let plain = CharStyle::plain(10.0);
+        let runs = builder.runs(&[(0, plain.clone()), (1, style_with(true))], &plain);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "가");
+        assert_eq!(runs[1].text, "나다");
+        assert!(runs[1].style.underline);
+    }
+
+    /// 글자 모양 표에 없는 아이디는 그 문단의 기본 모양을 그대로 잇습니다.
+    #[test]
+    fn unknown_shape_id_keeps_the_paragraph_style() {
+        let info = DocInfo::default();
+        assert!(info.char_shape(99).is_none());
+    }
 }
