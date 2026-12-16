@@ -19,6 +19,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -93,6 +94,13 @@ public class ViewerActivity extends Activity {
     private String selectedPath = "";
     private String selectedText = "";
     private Uri sourceUri;
+
+    // ── 좌우 스와이프 쪽 넘기기 상태
+    private float swipeDownX;
+    private float swipeDownY;
+    private long swipeDownAt;
+    private boolean swipeTracking;
+    private boolean swipeTurned;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -431,6 +439,12 @@ public class ViewerActivity extends Activity {
             @Override
             public void onScrollChange(View view, int x, int y, int oldX, int oldY) {
                 updatePageLabel();
+            }
+        });
+        scrollView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View view, MotionEvent event) {
+                return onDocTouch(event);
             }
         });
         root.addView(scrollView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1276,6 +1290,145 @@ public class ViewerActivity extends Activity {
             }
         }
         updateViewButtons();
+        updatePageLabel();
+    }
+
+
+    // ── 좌우 스와이프 · 가장자리 탭으로 쪽 넘기기
+    //
+    // 읽기 모드에서만 동작합니다(편집 모드에서는 탭으로 문단·칸을 고르므로 넘기지 않음).
+    // 이 앱에는 핀치 줌이 없고 글자 크기 단계는 쪽 폭에 맞춰 다시 배치되므로,
+    // 가로 이동이 화면 이동에 쓰이는 상태가 없어 스와이프와 충돌하지 않습니다.
+    // 세로 스크롤과 섞이지 않도록 가로 이동이 세로 이동의 두 배를 넘고
+    // 48dp 이상 움직였을 때만 쪽 넘김으로 판정합니다. 왼쪽으로 쓸면 다음 쪽,
+    // 오른쪽으로 쓸면 이전 쪽입니다. 좌우 가장자리(44dp) 탭도 같은 방향으로 넘깁니다
+    // (읽기 모드 탭은 원래 아무 동작이 없고, 복사는 도구줄 버튼이라 충돌이 없습니다).
+    private boolean onDocTouch(MotionEvent event) {
+        if (editMode || doc == null || docView == null || docView.layout == null
+                || docView.layout.pages.size() <= 1) {
+            swipeTracking = false;
+            return false;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                swipeDownX = event.getX();
+                swipeDownY = event.getY();
+                swipeDownAt = event.getEventTime();
+                swipeTracking = true;
+                swipeTurned = false;
+                return false;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                // 두 손가락이면 스와이프로 보지 않습니다.
+                swipeTracking = false;
+                return false;
+            case MotionEvent.ACTION_MOVE: {
+                if (!swipeTracking) {
+                    return false;
+                }
+                if (swipeTurned) {
+                    // 이미 넘긴 뒤의 움직임이 세로 스크롤로 새지 않게 먹습니다.
+                    return true;
+                }
+                float dx = event.getX() - swipeDownX;
+                float dy = event.getY() - swipeDownY;
+                if (Math.abs(dx) >= dp(48) && Math.abs(dx) > Math.abs(dy) * 2f) {
+                    swipeTurned = true;
+                    turnPage(dx < 0 ? 1 : -1);
+                    return true;
+                }
+                return false;
+            }
+            case MotionEvent.ACTION_UP: {
+                boolean turned = swipeTurned;
+                boolean tracking = swipeTracking;
+                swipeTracking = false;
+                swipeTurned = false;
+                if (turned) {
+                    return true;
+                }
+                if (!tracking) {
+                    return false;
+                }
+                float dx = event.getX() - swipeDownX;
+                float dy = event.getY() - swipeDownY;
+                long held = event.getEventTime() - swipeDownAt;
+                // 빠른 가로 튕김 — 이동 거리가 짧아도 방향이 확실하면 넘깁니다.
+                if (held <= 300 && Math.abs(dx) >= dp(32)
+                        && Math.abs(dx) > Math.abs(dy) * 2f) {
+                    turnPage(dx < 0 ? 1 : -1);
+                    return true;
+                }
+                // 가장자리 탭
+                if (held <= 300 && Math.abs(dx) <= dp(10) && Math.abs(dy) <= dp(10)) {
+                    float x = event.getX();
+                    int width = scrollView.getWidth();
+                    if (x <= dp(44)) {
+                        turnPage(-1);
+                        return true;
+                    }
+                    if (x >= width - dp(44)) {
+                        turnPage(1);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                swipeTracking = false;
+                swipeTurned = false;
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    /** 지금 보고 있는 쪽(0부터). 쪽수 표시와 같은 기준입니다. */
+    private int currentPage() {
+        int y = scrollView.getScrollY() + scrollView.getHeight() / 3;
+        return docView.layout.pageOf(y);
+    }
+
+    /** 쪽 위쪽이 화면 맨 위에 오도록 하는 스크롤 y. */
+    private int pageScrollY(int page) {
+        Layout.Page target = docView.layout.pages.get(page);
+        int y = (int) (dp(10) + target.top) - dp(6);
+        int max = Math.max(0, docView.getHeight() - scrollView.getHeight());
+        return Math.max(0, Math.min(max, y));
+    }
+
+    /**
+     * direction 이 1 이면 다음 쪽, -1 이면 이전 쪽으로 넘깁니다.
+     * 두 쪽 보기에서는 한 번에 두 쪽씩 움직입니다. 쪽 중간을 보고 있을 때
+     * 이전 쪽으로 쓸면 먼저 지금 쪽 맨 위로 갑니다.
+     */
+    private void turnPage(int direction) {
+        int pages = docView.layout.pages.size();
+        int step = columns >= 2 ? 2 : 1;
+        int current = currentPage();
+        int target;
+        if (direction > 0) {
+            target = current + step;
+            if (target >= pages) {
+                return;
+            }
+        } else {
+            int top = pageScrollY(current);
+            if (scrollView.getScrollY() > top + scrollView.getHeight() / 4) {
+                target = current;
+            } else {
+                target = current - step;
+                if (target < 0) {
+                    return;
+                }
+            }
+        }
+        final int y = pageScrollY(target);
+        // 새 쪽이 옆에서 밀려 들어오는 느낌으로 살짝 옆에서 시작해 제자리로 옵니다.
+        docView.animate().cancel();
+        scrollView.scrollTo(0, y);
+        docView.setTranslationX(direction * dp(56));
+        docView.setAlpha(0.55f);
+        docView.animate().translationX(0f).alpha(1f).setDuration(220).start();
         updatePageLabel();
     }
 

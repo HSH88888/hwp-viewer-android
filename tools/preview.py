@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""미리보기 (v1.1.4) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
+"""미리보기 (v1.1.5) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
 색·치수·문구를 그대로 옮겨 그린 목업입니다.
 
 문서 본문은 **진짜 Rust 코어가 뽑은 결과**(`cargo run --example dump -- --json`)로 그리고,
 배치 규칙(용지 여백·줄 간격·표 칸 여백·열 폭)은 Layout.java 와 같은 숫자를 씁니다.
 
-    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.4-preview.png
+    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.5-preview.png
 """
 import json
 import os
@@ -15,7 +15,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.4-preview.png")
+OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.5-preview.png")
 SANS = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf"
 SERIF = "/usr/share/fonts/pickle-hwp/NotoSerifCJKkr-Regular.otf"
 # 굵은 글꼴 파일이 따로 없어 같은 글꼴로 그립니다(모양은 같고 굵기만 다름).

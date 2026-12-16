@@ -1,4 +1,4 @@
-# HWP 뷰어 · 에디터 v1.1.4
+# HWP 뷰어 · 에디터 v1.1.5
 
 안드로이드 **한글 문서 뷰어 + 에디터** `com.hsh.hwpviewer`.
 `.hwp`(HWP 5.0)와 `.hwpx`(HWPX)를 **인터넷 없이 기기 안에서** 열어 종이처럼 펼쳐 읽고,
@@ -23,6 +23,14 @@
  │                직접 구현: FAT/MiniFAT, ZIP 읽기·쓰기, XML, BMP, CRC32       │
  └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+## v1.1.5 에서 바뀐 것
+
+**좌우로 쓸어 쪽 넘기기**
+- 읽기 화면에서 왼쪽으로 쓸면 다음 쪽, 오른쪽으로 쓸면 이전 쪽으로 넘어갑니다.
+  가로 이동이 세로 이동보다 확실히 클 때만 판정해 세로 스크롤과 섞이지 않고,
+  좌우 가장자리를 탭해도 같은 방향으로 넘깁니다. 두 쪽 보기에서는 두 쪽씩 움직이고,
+  쪽 중간에서 이전 쪽으로 쓸면 먼저 지금 쪽 맨 위로 갑니다. 편집 모드에서는 넘기지 않습니다.
 
 ## v1.1.4 에서 고친 것
 
@@ -188,13 +196,13 @@ build.sh                     aapt2 → javac → d8 → pack → zipalign → ap
 ## 빌드·검증
 
 ```sh
-sh build.sh              # → dist/hwp-viewer-1.1.4.apk  (Rust + 앱 + 릴리스 서명)
+sh build.sh              # → dist/hwp-viewer-1.1.5.apk  (Rust + 앱 + 릴리스 서명)
 sh build.sh --no-rust    # 앱만 다시
 sh tools/verify_all.sh   # Rust 34 · JNI 35 · Java 86 · APK 확인
-python3 tools/preview.py # → downloads/hwp-viewer-1.1.4-preview.png
+python3 tools/preview.py # → downloads/hwp-viewer-1.1.5-preview.png
 ```
 
-서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 5`, `versionName 1.1.4`,
+서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 6`, `versionName 1.1.5`,
 minSdk 30 / targetSdk 34, `arm64-v8a`.
 APK 는 `resources.arsc` 를 **비압축(ZIP_STORED)** 으로 넣고 `zipalign -f 4` 하므로 Android 11+ 에 설치됩니다.
 
