@@ -1,5 +1,8 @@
 package com.hsh.hwpviewer;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -10,6 +13,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -20,10 +24,14 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.animation.DecelerateInterpolator;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -95,12 +103,27 @@ public class ViewerActivity extends Activity {
     private String selectedText = "";
     private Uri sourceUri;
 
-    // ── 좌우 스와이프 쪽 넘기기 상태
+    // ── 좌우 드래그 쪽 넘기기 상태
     private float swipeDownX;
     private float swipeDownY;
     private long swipeDownAt;
     private boolean swipeTracking;
-    private boolean swipeTurned;
+    private VelocityTracker swipeVelocity;
+    // 드래그 따라오기 — 현재 쪽과 이웃 쪽을 스냅샷 두 장으로 겹쳐 손가락을 따라 움직입니다.
+    private FrameLayout docFrame;
+    private ImageView dragCurrentView;
+    private ImageView dragNeighborView;
+    private Bitmap dragCurrentBitmap;
+    private Bitmap dragNeighborBitmap;
+    private boolean dragActive;
+    private boolean dragAnimating;
+    /** 1 이면 다음 쪽(왼쪽으로 끌기), -1 이면 이전 쪽(오른쪽으로 끌기). */
+    private int dragDirection;
+    /** 넘길 대상 쪽. 첫 쪽/마지막 쪽 경계라 대상이 없으면 -1 (저항감만 주고 복귀). */
+    private int dragTargetPage = -1;
+    private int dragTargetY;
+    private float dragOffset;
+    private ValueAnimator dragAnimator;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -447,7 +470,26 @@ public class ViewerActivity extends Activity {
                 return onDocTouch(event);
             }
         });
-        root.addView(scrollView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // 드래그 따라오기용 겹침 층 — 평소에는 숨겨 두고, 가로 드래그가 확정될 때만
+        // 현재 쪽·이웃 쪽 스냅샷을 올려 손가락을 따라 움직입니다.
+        docFrame = new FrameLayout(this);
+        docFrame.setBackgroundColor(dark ? Ui.DARK_DESK : Ui.DESK);
+        docFrame.addView(scrollView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        dragNeighborView = new ImageView(this);
+        dragNeighborView.setScaleType(ImageView.ScaleType.FIT_XY);
+        dragNeighborView.setVisibility(View.GONE);
+        docFrame.addView(dragNeighborView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        dragCurrentView = new ImageView(this);
+        dragCurrentView.setScaleType(ImageView.ScaleType.FIT_XY);
+        dragCurrentView.setVisibility(View.GONE);
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            dragCurrentView.setElevation(dp(6));
+        }
+        docFrame.addView(dragCurrentView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(docFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
@@ -600,6 +642,9 @@ public class ViewerActivity extends Activity {
         int sub = dark ? Ui.DARK_SUB : Ui.SUB;
         root.setBackgroundColor(desk);
         scrollView.setBackgroundColor(desk);
+        if (docFrame != null) {
+            docFrame.setBackgroundColor(desk);
+        }
         titleView.setTextColor(ink);
         fileNameView.setTextColor(sub);
         statusView.setTextColor(sub);
@@ -1294,19 +1339,29 @@ public class ViewerActivity extends Activity {
     }
 
 
-    // ── 좌우 스와이프 · 가장자리 탭으로 쪽 넘기기
+    // ── 좌우 드래그 · 가장자리 탭으로 쪽 넘기기
     //
     // 읽기 모드에서만 동작합니다(편집 모드에서는 탭으로 문단·칸을 고르므로 넘기지 않음).
-    // 이 앱에는 핀치 줌이 없고 글자 크기 단계는 쪽 폭에 맞춰 다시 배치되므로,
-    // 가로 이동이 화면 이동에 쓰이는 상태가 없어 스와이프와 충돌하지 않습니다.
-    // 세로 스크롤과 섞이지 않도록 가로 이동이 세로 이동의 두 배를 넘고
-    // 48dp 이상 움직였을 때만 쪽 넘김으로 판정합니다. 왼쪽으로 쓸면 다음 쪽,
-    // 오른쪽으로 쓸면 이전 쪽입니다. 좌우 가장자리(44dp) 탭도 같은 방향으로 넘깁니다
-    // (읽기 모드 탭은 원래 아무 동작이 없고, 복사는 도구줄 버튼이라 충돌이 없습니다).
+    // 손가락을 누른 채 가로로 끌면 현재 쪽이 손가락을 따라 밀려나고 이웃 쪽이
+    // 반대편에서 따라 들어옵니다. 세로 이동은 기존 세로 스크롤 그대로이며,
+    // 가로 이동이 세로 이동보다 확실히 클 때만(18dp 이상, 세로의 1.8배 초과)
+    // 드래그 넘김으로 확정해 세로 스크롤을 방해하지 않습니다. 두 손가락은 제외합니다.
+    // 손을 떼면 끌린 정도(화면 너비의 약 28%)나 속도를 보고 넘김을 마저
+    // 애니메이션하거나 원래 쪽으로 되돌립니다. 좌우 가장자리(44dp) 탭도 같은
+    // 방향으로 넘깁니다(읽기 모드 탭은 원래 아무 동작이 없어 충돌이 없습니다).
+    // 드래그 중에는 전체를 다시 배치하지 않고, 확정 순간 찍은 현재 쪽·이웃 쪽
+    // 스냅샷 두 장만 오프셋으로 움직입니다.
     private boolean onDocTouch(MotionEvent event) {
+        if (dragAnimating) {
+            // 넘김/복귀 애니메이션이 끝날 때까지 입력을 먹어 상태가 꼬이지 않게 합니다.
+            return true;
+        }
         if (editMode || doc == null || docView == null || docView.layout == null
                 || docView.layout.pages.size() <= 1) {
             swipeTracking = false;
+            if (dragActive) {
+                endDrag(false);
+            }
             return false;
         }
         switch (event.getActionMasked()) {
@@ -1315,44 +1370,74 @@ public class ViewerActivity extends Activity {
                 swipeDownY = event.getY();
                 swipeDownAt = event.getEventTime();
                 swipeTracking = true;
-                swipeTurned = false;
+                if (swipeVelocity == null) {
+                    swipeVelocity = VelocityTracker.obtain();
+                } else {
+                    swipeVelocity.clear();
+                }
+                swipeVelocity.addMovement(event);
                 return false;
             case MotionEvent.ACTION_POINTER_DOWN:
-                // 두 손가락이면 스와이프로 보지 않습니다.
+                // 두 손가락이면 드래그 넘김으로 보지 않습니다.
                 swipeTracking = false;
-                return false;
-            case MotionEvent.ACTION_MOVE: {
-                if (!swipeTracking) {
-                    return false;
+                if (dragActive) {
+                    settleDrag(false);
                 }
-                if (swipeTurned) {
-                    // 이미 넘긴 뒤의 움직임이 세로 스크롤로 새지 않게 먹습니다.
-                    return true;
+                return dragActive;
+            case MotionEvent.ACTION_MOVE: {
+                if (swipeVelocity != null) {
+                    swipeVelocity.addMovement(event);
+                }
+                if (!swipeTracking && !dragActive) {
+                    return false;
                 }
                 float dx = event.getX() - swipeDownX;
                 float dy = event.getY() - swipeDownY;
-                if (Math.abs(dx) >= dp(48) && Math.abs(dx) > Math.abs(dy) * 2f) {
-                    swipeTurned = true;
-                    turnPage(dx < 0 ? 1 : -1);
+                if (dragActive) {
+                    // 방향을 반대로 크게 바꾸면 이웃 쪽을 반대쪽으로 다시 잡습니다.
+                    if (Math.signum(dx) != 0 && Math.signum(dx) == dragDirection
+                            && Math.abs(dx) > dp(24)) {
+                        endDrag(false);
+                        startDrag(dx < 0 ? 1 : -1);
+                    }
+                    updateDragOffset(dx);
+                    return true;
+                }
+                // 가로가 확실히 우세할 때만 드래그 넘김으로 확정합니다.
+                // 그 전에는 false 를 돌려 세로 스크롤이 그대로 동작합니다.
+                if (Math.abs(dx) >= dp(18) && Math.abs(dx) > Math.abs(dy) * 1.8f) {
+                    startDrag(dx < 0 ? 1 : -1);
+                    updateDragOffset(dx);
                     return true;
                 }
                 return false;
             }
             case MotionEvent.ACTION_UP: {
-                boolean turned = swipeTurned;
+                float dx = event.getX() - swipeDownX;
+                float dy = event.getY() - swipeDownY;
+                long held = event.getEventTime() - swipeDownAt;
                 boolean tracking = swipeTracking;
                 swipeTracking = false;
-                swipeTurned = false;
-                if (turned) {
+                float velocityX = 0f;
+                if (swipeVelocity != null) {
+                    swipeVelocity.addMovement(event);
+                    swipeVelocity.computeCurrentVelocity(1000);
+                    velocityX = swipeVelocity.getXVelocity();
+                }
+                if (dragActive) {
+                    updateDragOffset(dx);
+                    int width = Math.max(1, scrollView.getWidth());
+                    // 끌린 방향 속도가 빠르거나 너비의 약 28% 이상 끌었으면 넘깁니다.
+                    float toward = -dragDirection * velocityX;
+                    boolean complete = dragTargetPage >= 0
+                            && (Math.abs(dragOffset) > width * 0.28f || toward > dp(500));
+                    settleDrag(complete);
                     return true;
                 }
                 if (!tracking) {
                     return false;
                 }
-                float dx = event.getX() - swipeDownX;
-                float dy = event.getY() - swipeDownY;
-                long held = event.getEventTime() - swipeDownAt;
-                // 빠른 가로 튕김 — 이동 거리가 짧아도 방향이 확실하면 넘깁니다.
+                // 빠른 가로 튕김 — 드래그로 확정되기 전에 손을 떼도 방향이 확실하면 넘깁니다.
                 if (held <= 300 && Math.abs(dx) >= dp(32)
                         && Math.abs(dx) > Math.abs(dy) * 2f) {
                     turnPage(dx < 0 ? 1 : -1);
@@ -1375,11 +1460,134 @@ public class ViewerActivity extends Activity {
             }
             case MotionEvent.ACTION_CANCEL:
                 swipeTracking = false;
-                swipeTurned = false;
+                if (dragActive) {
+                    settleDrag(false);
+                    return true;
+                }
                 return false;
             default:
                 return false;
         }
+    }
+
+    /** direction 쪽으로 넘길 대상 쪽. 경계라 없으면 -1. 두 쪽 보기에서는 두 쪽 단위입니다. */
+    private int dragTargetFor(int direction) {
+        int pages = docView.layout.pages.size();
+        int step = columns >= 2 ? 2 : 1;
+        int current = currentPage();
+        if (direction > 0) {
+            int target = current + step;
+            return target < pages ? target : -1;
+        }
+        int top = pageScrollY(current);
+        if (scrollView.getScrollY() > top + scrollView.getHeight() / 4) {
+            // 쪽 중간을 보고 있을 때 이전 쪽으로 끌면 먼저 지금 쪽 맨 위로 갑니다.
+            return current;
+        }
+        int target = current - step;
+        return target >= 0 ? target : -1;
+    }
+
+    /** 지금 화면(또는 targetY 위치)에 보이는 모습을 비트맵 한 장으로 찍습니다. */
+    private Bitmap snapshotAt(int scrollY) {
+        int width = Math.max(1, scrollView.getWidth());
+        int height = Math.max(1, scrollView.getHeight());
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(dark ? Ui.DARK_DESK : Ui.DESK);
+        canvas.translate(0, -scrollY);
+        docView.draw(canvas);
+        return bitmap;
+    }
+
+    private void startDrag(int direction) {
+        docView.animate().cancel();
+        docView.setTranslationX(0f);
+        docView.setAlpha(1f);
+        dragDirection = direction;
+        dragTargetPage = dragTargetFor(direction);
+        dragTargetY = dragTargetPage >= 0 ? pageScrollY(dragTargetPage) : scrollView.getScrollY();
+        dragCurrentBitmap = snapshotAt(scrollView.getScrollY());
+        dragNeighborBitmap = dragTargetPage >= 0 ? snapshotAt(dragTargetY) : null;
+        dragCurrentView.setImageBitmap(dragCurrentBitmap);
+        dragNeighborView.setImageBitmap(dragNeighborBitmap);
+        dragCurrentView.setVisibility(View.VISIBLE);
+        dragNeighborView.setVisibility(dragNeighborBitmap != null ? View.VISIBLE : View.GONE);
+        dragActive = true;
+        dragOffset = 0f;
+        applyDragOffset();
+    }
+
+    private void updateDragOffset(float dx) {
+        // 확정 문턱(18dp)만큼 빼서 쪽이 갑자기 튀지 않게 합니다.
+        float offset = dx - Math.signum(dx) * Math.min(dp(12), Math.abs(dx));
+        int width = Math.max(1, scrollView.getWidth());
+        if (dragTargetPage < 0) {
+            // 첫 쪽/마지막 쪽 경계 — 덜 따라오는 저항감을 주고 손을 떼면 복귀합니다.
+            offset = Math.max(-dp(90), Math.min(dp(90), offset * 0.35f));
+        } else {
+            offset = Math.max(-width, Math.min(width, offset));
+        }
+        dragOffset = offset;
+        applyDragOffset();
+    }
+
+    private void applyDragOffset() {
+        int width = Math.max(1, scrollView.getWidth());
+        dragCurrentView.setTranslationX(dragOffset);
+        dragNeighborView.setTranslationX(dragDirection * width + dragOffset);
+    }
+
+    /** 손을 뗀 뒤 넘김 완료 또는 원래 쪽 복귀를 애니메이션합니다. */
+    private void settleDrag(final boolean complete) {
+        if (!dragActive) {
+            return;
+        }
+        int width = Math.max(1, scrollView.getWidth());
+        final float from = dragOffset;
+        final float to = complete ? -dragDirection * width : 0f;
+        dragAnimating = true;
+        dragAnimator = ValueAnimator.ofFloat(from, to);
+        dragAnimator.setDuration(complete ? 220 : 180);
+        dragAnimator.setInterpolator(new DecelerateInterpolator());
+        dragAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                dragOffset = (Float) animation.getAnimatedValue();
+                applyDragOffset();
+            }
+        });
+        dragAnimator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                dragAnimating = false;
+                dragAnimator = null;
+                endDrag(complete);
+            }
+        });
+        dragAnimator.start();
+    }
+
+    /** 겹침 층을 치우고, 넘김이 완료됐으면 대상 쪽으로 스크롤합니다. */
+    private void endDrag(boolean complete) {
+        if (complete && dragTargetPage >= 0) {
+            scrollView.scrollTo(0, dragTargetY);
+        }
+        dragActive = false;
+        dragOffset = 0f;
+        dragCurrentView.setVisibility(View.GONE);
+        dragNeighborView.setVisibility(View.GONE);
+        dragCurrentView.setImageBitmap(null);
+        dragNeighborView.setImageBitmap(null);
+        if (dragCurrentBitmap != null) {
+            dragCurrentBitmap.recycle();
+            dragCurrentBitmap = null;
+        }
+        if (dragNeighborBitmap != null) {
+            dragNeighborBitmap.recycle();
+            dragNeighborBitmap = null;
+        }
+        updatePageLabel();
     }
 
     /** 지금 보고 있는 쪽(0부터). 쪽수 표시와 같은 기준입니다. */
@@ -1397,30 +1605,13 @@ public class ViewerActivity extends Activity {
     }
 
     /**
-     * direction 이 1 이면 다음 쪽, -1 이면 이전 쪽으로 넘깁니다.
-     * 두 쪽 보기에서는 한 번에 두 쪽씩 움직입니다. 쪽 중간을 보고 있을 때
-     * 이전 쪽으로 쓸면 먼저 지금 쪽 맨 위로 갑니다.
+     * direction 이 1 이면 다음 쪽, -1 이면 이전 쪽으로 넘깁니다(가장자리 탭·빠른 튕김용).
+     * 두 쪽 보기에서는 한 번에 두 쪽씩 움직입니다.
      */
     private void turnPage(int direction) {
-        int pages = docView.layout.pages.size();
-        int step = columns >= 2 ? 2 : 1;
-        int current = currentPage();
-        int target;
-        if (direction > 0) {
-            target = current + step;
-            if (target >= pages) {
-                return;
-            }
-        } else {
-            int top = pageScrollY(current);
-            if (scrollView.getScrollY() > top + scrollView.getHeight() / 4) {
-                target = current;
-            } else {
-                target = current - step;
-                if (target < 0) {
-                    return;
-                }
-            }
+        int target = dragTargetFor(direction);
+        if (target < 0) {
+            return;
         }
         final int y = pageScrollY(target);
         // 새 쪽이 옆에서 밀려 들어오는 느낌으로 살짝 옆에서 시작해 제자리로 옵니다.
@@ -1697,6 +1888,18 @@ public class ViewerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (dragAnimator != null) {
+            dragAnimator.cancel();
+            dragAnimator = null;
+        }
+        dragAnimating = false;
+        if (dragActive) {
+            endDrag(false);
+        }
+        if (swipeVelocity != null) {
+            swipeVelocity.recycle();
+            swipeVelocity = null;
+        }
         if (doc != null && doc.handle != 0) {
             try {
                 HwpCore.nativeClose(doc.handle);

@@ -1,7 +1,7 @@
 #!/bin/sh
-# HWP 뷰어 v1.1.5 빌드 — Rust 한글 문서 코어(arm64) + Android 앱 + 릴리스 서명.
+# HWP 뷰어 v1.1.6 빌드 — Rust 한글 문서 코어(arm64) + Android 앱 + 릴리스 서명.
 #
-#   sh build.sh              # 전체 빌드 → dist/hwp-viewer-1.1.5.apk
+#   sh build.sh              # 전체 빌드 → dist/hwp-viewer-1.1.6.apk
 #   sh build.sh --no-rust    # Rust 는 그대로 두고 앱만 다시 빌드
 #
 # Gradle 없이 aapt2 → javac → d8 → zipalign → apksigner 순서로 만듭니다.
@@ -15,8 +15,8 @@ JDK=${JAVA_HOME:-/workspace/toolchain/jdk-17.0.21+9}
 CARGO_BIN=${CARGO_BIN:-$(dirname "$(command -v cargo 2>/dev/null || echo /workspace/.cargo/bin/cargo)")}
 NDK_CLANG=${NDK_CLANG:-"$SDK/ndk/aarch64-linux-android26-clang.sh"}
 
-VERSION=1.1.5
-VCODE=6
+VERSION=1.1.6
+VCODE=7
 KS=app/hwpviewer.keystore
 KS_PASS=hwpviewer2026
 KS_ALIAS=hwpviewer

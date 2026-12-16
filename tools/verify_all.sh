@@ -5,8 +5,8 @@ cd "$(dirname "$0")/.."
 SDK=${ANDROID_SDK_ROOT:-/workspace/toolchain/android-sdk}
 BT="$SDK/build-tools/34.0.0"
 JDK=${JAVA_HOME:-/workspace/toolchain/jdk-17.0.21+9}/bin
-export PATH=/workspace/.cargo/bin:$JDK:$PATH
-export CARGO_HOME=/workspace/.cargo RUSTUP_HOME=/workspace/.rustup
+export PATH=${CARGO_BIN:-/workspace/.cargo/bin}:$JDK:$PATH
+export CARGO_HOME=${CARGO_HOME:-/workspace/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-/workspace/.rustup}
 export CC=${CC:-/workspace/toolchain/cc-gnu.sh}
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-/workspace/toolchain/cc-gnu.sh}
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${NDK_CLANG:-"$SDK/ndk/aarch64-linux-android26-clang.sh"}
@@ -32,7 +32,7 @@ echo "==> 3/4 Java 계산 시험 (JSON · 구조 · 배치 · 검색)"
 "$JDK/java" -cp build/unittest RunUnitTests
 
 echo "==> 4/4 APK 확인"
-APK=dist/hwp-viewer-1.1.5.apk
+APK=dist/hwp-viewer-1.1.6.apk
 if [ -f "$APK" ]; then
     SZ=$(wc -c < "$APK")
     echo "    $APK : ${SZ} bytes ($(awk "BEGIN{printf \"%.1f\", $SZ/1024}") KB)"

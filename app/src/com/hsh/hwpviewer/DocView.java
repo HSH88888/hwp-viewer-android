@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -225,10 +226,17 @@ public final class DocView extends View {
         theme.highlight = dark ? 0xFF6B5A20 : Ui.HILITE;
 
         paint.setAntiAlias(true);
+        // 화면(또는 스냅샷) 범위 밖의 쪽은 그리지 않습니다 — 쪽이 많은 문서에서
+        // 스크롤·드래그 스냅샷이 가벼워집니다.
+        Rect clip = canvas.getClipBounds();
         for (int i = 0; i < layout.pages.size(); i++) {
             Layout.Page page = layout.pages.get(i);
             float x = margin + page.left;
             float y = margin + page.top;
+            if (y + page.height < clip.top || y > clip.bottom
+                    || x + page.width < clip.left || x > clip.right) {
+                continue;
+            }
             // 종이 그림자
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(dark ? 0x66000000 : 0x22000000);
