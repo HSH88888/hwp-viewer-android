@@ -53,6 +53,11 @@ public final class Doc {
         public boolean underline;
         public boolean strike;
         public boolean sans;
+        /** 자간 %(음수면 좁아짐) · 장평 %(100이 기본). */
+        public float spacing;
+        public float ratio = 100f;
+        public boolean superscript;
+        public boolean subscript;
         public boolean pageNum;
         public int color = 0xFF000000;
         public Integer shade;
@@ -245,7 +250,7 @@ public final class Doc {
                 para.lineSpacing = number(map, "ls", 160f);
                 para.lineFixed = Json.bool(map, "lsf", false);
                 para.pageBreak = Json.bool(map, "pb", false);
-                if (para.lineSpacing < 50f) {
+                if (!para.lineFixed && para.lineSpacing < 50f) {
                     para.lineSpacing = 50f;
                 }
                 para.size = number(map, "size", 10f);
@@ -266,6 +271,11 @@ public final class Doc {
                     run.style.underline = Json.bool(runMap, "under", false);
                     run.style.strike = Json.bool(runMap, "strike", false);
                     run.style.sans = Json.bool(runMap, "sans", false);
+                    run.style.spacing = Math.max(-50f, Math.min(50f, number(runMap, "sp", 0f)));
+                    float ratio = number(runMap, "ratio", 100f);
+                    run.style.ratio = ratio >= 50f && ratio <= 200f ? ratio : 100f;
+                    run.style.superscript = Json.bool(runMap, "sup", false);
+                    run.style.subscript = Json.bool(runMap, "sub", false);
                     run.style.pageNum = Json.bool(runMap, "pg", false);
                     run.style.color = color(Json.string(runMap, "color", "#000000"), 0xFF000000);
                     String shade = Json.string(runMap, "shade", "");

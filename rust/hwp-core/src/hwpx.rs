@@ -275,6 +275,10 @@ fn read_char_pr(tree: &Tree, node: &xml::Node, fonts: &HashMap<u32, bool>) -> Ch
         .map(|v| v != "NONE" && !v.is_empty())
         .unwrap_or(false);
     let mut sans = false;
+    let mut spacing = 0.0f32;
+    let mut ratio = 100.0f32;
+    let mut superscript = false;
+    let mut subscript = false;
     for child in &node.children {
         let part = tree.node(*child);
         match part.name.as_str() {
@@ -290,6 +294,24 @@ fn read_char_pr(tree: &Tree, node: &xml::Node, fonts: &HashMap<u32, bool>) -> Ch
                 let id = part.attr_u32("hangul").unwrap_or(0);
                 sans = fonts.get(&id).copied().unwrap_or(false);
             }
+            "spacing" => {
+                spacing = part
+                    .attr("hangul")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .unwrap_or(0.0)
+                    .clamp(-50.0, 50.0);
+            }
+            "ratio" => {
+                let value = part
+                    .attr("hangul")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .unwrap_or(100.0);
+                if (50.0..=200.0).contains(&value) {
+                    ratio = value;
+                }
+            }
+            "supscript" => superscript = true,
+            "subscript" => subscript = true,
             _ => {}
         }
     }
@@ -302,6 +324,10 @@ fn read_char_pr(tree: &Tree, node: &xml::Node, fonts: &HashMap<u32, bool>) -> Ch
         color,
         shade,
         sans,
+        spacing,
+        ratio,
+        superscript,
+        subscript,
         page_num: false,
     }
 }
@@ -478,10 +504,8 @@ fn parse_paragraph(
 
     collect_inline(tree, index, context, &mut para, &mut style, &mut pending, depth, doc);
 
-    // 빈 문단은 지면에 흘리지 않습니다(표 칸·글상자만 한 줄로 남깁니다).
-    if !para.is_empty() {
-        out.push(Block::P(para));
-    }
+    // 빈 문단도 한 줄 자리를 차지합니다(.hwp 쪽과 같은 규칙).
+    out.push(Block::P(para));
     out.append(&mut pending);
 }
 

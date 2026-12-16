@@ -70,9 +70,10 @@ impl Align {
         }
     }
 
-    /// HWP PARA_SHAPE 속성값(0=양쪽, 1=왼쪽, 2=오른쪽, 3=가운데).
+    /// HWP PARA_SHAPE 속성 bit 2~4(0=양쪽, 1=왼쪽, 2=오른쪽, 3=가운데, 4=배분, 5=나눔).
+    /// 배분·나눔은 양쪽 정렬로 그립니다(예전 2비트 마스크는 5를 왼쪽으로 잘못 읽었습니다).
     pub fn from_hwp(code: u32) -> Align {
-        match (code >> 2) & 0x3 {
+        match (code >> 2) & 0x7 {
             1 => Align::Left,
             2 => Align::Right,
             3 => Align::Center,
@@ -169,6 +170,13 @@ pub struct CharStyle {
     pub shade: Option<u32>,
     /// 고딕 계열이면 true, 명조 계열이면 false.
     pub sans: bool,
+    /// 자간 — 글자 크기에 대한 %(음수면 좁아짐). CHAR_SHAPE 21번 자리(한글).
+    pub spacing: f32,
+    /// 장평 — 글자 폭 비율 %(100 이 기본). CHAR_SHAPE 14번 자리(한글).
+    pub ratio: f32,
+    /// 위첨자 / 아래첨자 (속성 bit 15 / 16).
+    pub superscript: bool,
+    pub subscript: bool,
     /// 쪽 번호가 들어가는 자리(자동 번호).
     pub page_num: bool,
 }
@@ -184,6 +192,10 @@ impl Default for CharStyle {
             color: 0,
             shade: None,
             sans: false,
+            spacing: 0.0,
+            ratio: 100.0,
+            superscript: false,
+            subscript: false,
             page_num: false,
         }
     }
@@ -204,6 +216,10 @@ impl CharStyle {
             && self.color == other.color
             && self.shade == other.shade
             && self.sans == other.sans
+            && (self.spacing - other.spacing).abs() < 0.01
+            && (self.ratio - other.ratio).abs() < 0.01
+            && self.superscript == other.superscript
+            && self.subscript == other.subscript
     }
 }
 
@@ -883,6 +899,18 @@ fn para_json(p: &Para, path: &str, out: &mut String) {
         ));
         if let Some(shade) = run.style.shade {
             out.push_str(&format!(",\"shade\":\"#{shade:06x}\""));
+        }
+        if run.style.spacing != 0.0 {
+            out.push_str(&format!(",\"sp\":{}", num(run.style.spacing)));
+        }
+        if (run.style.ratio - 100.0).abs() > 0.01 {
+            out.push_str(&format!(",\"ratio\":{}", num(run.style.ratio)));
+        }
+        if run.style.superscript {
+            out.push_str(",\"sup\":true");
+        }
+        if run.style.subscript {
+            out.push_str(",\"sub\":true");
         }
         out.push('}');
     }

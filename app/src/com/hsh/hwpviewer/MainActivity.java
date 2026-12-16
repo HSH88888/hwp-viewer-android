@@ -137,10 +137,38 @@ public class MainActivity extends Activity {
         emptyView.setPadding(dp(24), dp(30), dp(24), dp(20));
         recentBox.addView(emptyView);
 
-        TextView footer = Ui.label(this, "읽기 · 편집 · 서식 · HWPX 저장 — 인터넷 없이 기기 안에서", 11f, sub);
+        TextView footer = Ui.label(this, "읽기 · 편집 · 서식 · HWPX 저장 — 문서 작업은 기기 안에서", 11f, sub);
         footer.setGravity(Gravity.CENTER);
-        footer.setPadding(dp(18), dp(6), dp(18), dp(14));
+        footer.setPadding(dp(18), dp(6), dp(18), dp(4));
         root.addView(footer);
+
+        // 지금 버전 + [업데이트 확인] — update-list 의 versions.json 과 견줍니다.
+        LinearLayout versionRow = new LinearLayout(this);
+        versionRow.setOrientation(LinearLayout.HORIZONTAL);
+        versionRow.setGravity(Gravity.CENTER);
+        versionRow.setPadding(dp(18), dp(2), dp(18), dp(14));
+        String now = UpdateCheck.versionName(this);
+        TextView versionLabel = Ui.label(this,
+                "버전 " + (now.isEmpty() ? "?" : now), 11.5f, sub);
+        versionRow.addView(versionLabel);
+        final TextView checkButton = Ui.label(this, "업데이트 확인", 12f,
+                dark ? Ui.DARK_ACCENT : Ui.ACCENT);
+        checkButton.setGravity(Gravity.CENTER);
+        checkButton.setTypeface(Ui.serifBold);
+        checkButton.setBackground(Ui.box(dark ? Ui.DARK_CARD : Ui.CARD,
+                dark ? Ui.DARK_ACCENT : Ui.ACCENT, 10, this));
+        checkButton.setPadding(dp(14), dp(6), dp(14), dp(6));
+        checkButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                checkUpdate(checkButton);
+            }
+        });
+        LinearLayout.LayoutParams checkParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        checkParams.leftMargin = dp(10);
+        versionRow.addView(checkButton, checkParams);
+        root.addView(versionRow);
 
         setContentView(root);
     }
@@ -281,6 +309,81 @@ public class MainActivity extends Activity {
                     .setPositiveButton("확인", null)
                     .show();
         }
+    }
+
+    /** [업데이트 확인] — 뒤 스레드에서 versions.json 을 받아 지금 버전과 견줍니다. */
+    private void checkUpdate(final TextView button) {
+        button.setEnabled(false);
+        button.setText("확인 중…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                UpdateCheck.Latest latest = null;
+                Throwable failure = null;
+                try {
+                    latest = UpdateCheck.fetch();
+                } catch (Throwable error) {
+                    failure = error;
+                }
+                final UpdateCheck.Latest result = latest;
+                final Throwable failed = failure;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        button.setEnabled(true);
+                        button.setText("업데이트 확인");
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (failed != null) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("업데이트 확인")
+                                    .setMessage("확인하지 못했어요.\n" + UpdateCheck.reason(failed))
+                                    .setPositiveButton("확인", null)
+                                    .show();
+                            return;
+                        }
+                        String now = UpdateCheck.versionName(MainActivity.this);
+                        int nowCode = UpdateCheck.versionCode(MainActivity.this);
+                        if (UpdateCheck.isNewer(result, nowCode, now)) {
+                            StringBuilder message = new StringBuilder();
+                            message.append("새 버전 ").append(result.version)
+                                    .append(" 이 나왔어요. (지금 ").append(now).append(")");
+                            if (!result.notes.isEmpty()) {
+                                message.append("\n\n").append(result.notes);
+                            }
+                            AlertDialog.Builder builder = new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("업데이트 확인")
+                                    .setMessage(message.toString())
+                                    .setNegativeButton("닫기", null);
+                            final String url = !result.apkUrl.isEmpty()
+                                    ? result.apkUrl : result.releaseUrl;
+                            if (!url.isEmpty()) {
+                                builder.setPositiveButton("다운로드",
+                                        new DialogInterface.OnClickListener() {
+                                            @Override
+                                            public void onClick(DialogInterface dialog, int which) {
+                                                try {
+                                                    startActivity(new Intent(
+                                                            Intent.ACTION_VIEW, Uri.parse(url)));
+                                                } catch (RuntimeException ignored) {
+                                                    // 열 앱이 없으면 그냥 둡니다.
+                                                }
+                                            }
+                                        });
+                            }
+                            builder.show();
+                        } else {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("업데이트 확인")
+                                    .setMessage("최신 버전입니다. (버전 " + now + ")")
+                                    .setPositiveButton("확인", null)
+                                    .show();
+                        }
+                    }
+                });
+            }
+        }).start();
     }
 
     private int dp(float value) {

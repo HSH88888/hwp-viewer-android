@@ -222,10 +222,9 @@ pub fn parse(data: &[u8]) -> Result<Doc> {
                 TAG_PARA_HEADER => {
                     let (para, mut extra, next) =
                         parse_paragraph(&records, i, &mut context, &mut doc);
-                    // 빈 문단은 지면에 흘리지 않습니다(표 칸·글상자만 한 줄로 남깁니다).
-                    if !para.is_empty() {
-                        doc.blocks.push(Block::P(para));
-                    }
+                    // 빈 문단도 한 줄 자리를 차지합니다 — 버리면 문단 사이 빈 줄이 사라져
+                    // 쪽 나눔이 원본과 달라집니다. 구역 정의만 든 첫 문단도 마찬가지입니다.
+                    doc.blocks.push(Block::P(para));
                     doc.blocks.append(&mut extra);
                     i = if next > i { next } else { i + 1 };
                 }
@@ -358,6 +357,11 @@ fn read_char_shape(payload: &[u8], fonts: &[String]) -> CharStyle {
     } else {
         Some(style::colorref_rgb(shade_raw))
     };
+    // 장평(14번 자리)·자간(21번 자리)은 언어별 7개 중 한글(0번)을 씁니다.
+    // 공고문 샘플은 글자 모양 260개 중 198개가 자간, 94개가 장평이 기본값이 아니어서
+    // 이걸 버리면 줄 나눔이 원본과 달라집니다.
+    let ratio = payload.get(14).copied().unwrap_or(100) as f32;
+    let spacing = payload.get(21).map(|v| *v as i8 as f32).unwrap_or(0.0);
     CharStyle {
         size: if size <= 0.0 { 10.0 } else { size },
         bold: attr.bold,
@@ -367,6 +371,10 @@ fn read_char_shape(payload: &[u8], fonts: &[String]) -> CharStyle {
         color,
         shade,
         sans,
+        spacing: spacing.clamp(-50.0, 50.0),
+        ratio: if (50.0..=200.0).contains(&ratio) { ratio } else { 100.0 },
+        superscript: attr.superscript,
+        subscript: attr.subscript,
         page_num: false,
     }
 }
@@ -383,8 +391,28 @@ fn read_para_shape(payload: &[u8]) -> ParaStyle {
         line_spacing: 160.0,
         line_fixed: false,
     };
-    // 줄 간격은 PARA_SHAPE 의 24번 자리(UINT32) 하나입니다.
-    // 600 이하면 %(백분율), 그보다 크면 1/7200 인치 고정값(HWPUNIT)입니다.
+    // 줄 간격: 5.0.2.5 이후 문서는 50번 자리 값 + 46번 자리(속성3) bit 0~4 종류를 씁니다
+    // (0=글자에 따라 %, 1=고정값, 2=여백만, 3=최소). 24번 자리는 옛 문서용 자리라
+    // 종류를 모른 채 크기만 보고 %/고정값을 가리면 고정값 300(HWPUNIT=3pt)이 300%로 읽힙니다.
+    if payload.len() >= 54 {
+        let kind = u32_at(payload, 46) & 0x1F;
+        let value = u32_at(payload, 50);
+        match kind {
+            0 if value > 0 => style.line_spacing = (value as f32).clamp(10.0, 1000.0),
+            1 | 3 if value > 0 => {
+                style.line_spacing = value.min(20000) as f32;
+                style.line_fixed = true;
+            }
+            // 여백만: 줄 높이 = 글자 높이 + 지정 여백이라 고정값으로 근사하지 않고
+            // % 자리에는 손대지 않습니다(아래 옛 자리 규칙으로 떨어집니다).
+            _ => {}
+        }
+        if style.line_spacing != 160.0 || style.line_fixed {
+            style.space_before = style.space_before.max(0.0);
+            style.space_after = style.space_after.max(0.0);
+            return style;
+        }
+    }
     let raw = u32_at(payload, 24);
     if raw > 0 && raw <= 600 {
         style.line_spacing = raw as f32;
@@ -509,9 +537,7 @@ fn parse_paragraph(
                             if records[j].tag == TAG_PARA_HEADER {
                                 let (inner, mut inner_extra, next) =
                                     parse_paragraph(records, j, ctx, doc);
-                                if !inner.is_empty() {
-                                    blocks.push(Block::P(inner));
-                                }
+                                blocks.push(Block::P(inner));
                                 blocks.append(&mut inner_extra);
                                 j = next.max(j + 1);
                             } else {
@@ -534,6 +560,10 @@ fn parse_paragraph(
                         handled = true;
                     }
                     b"gso " => {
+                        // 개체 공통 속성: 너비·높이가 CTRL_HEADER 16·20번 자리(HWPUNIT).
+                        // 버리면 그림 크기를 픽셀 수로 어림해 원본 크기와 달라집니다.
+                        let obj_w = u32_at(record.payload, 16);
+                        let obj_h = u32_at(record.payload, 20);
                         let limit = skip_children(records, i, ctrl_level);
                         let mut frame: Vec<Block> = Vec::new();
                         let mut pictures: Vec<Block> = Vec::new();
@@ -542,7 +572,14 @@ fn parse_paragraph(
                             let inner = records[j];
                             if inner.tag == TAG_SHAPE_PICTURE {
                                 if let Some(block) = picture_block(inner.payload, ctx) {
-                                    pictures.push(block);
+                                    pictures.push(match block {
+                                        Block::Image { index, .. } => Block::Image {
+                                            index,
+                                            width: obj_w,
+                                            height: obj_h,
+                                        },
+                                        other => other,
+                                    });
                                 }
                                 j += 1;
                                 continue;
@@ -550,9 +587,7 @@ fn parse_paragraph(
                             if inner.tag == TAG_PARA_HEADER {
                                 let (text_para, mut inner_extra, next) =
                                     parse_paragraph(records, j, ctx, doc);
-                                if !text_para.is_empty() {
-                                    frame.push(Block::P(text_para));
-                                }
+                                frame.push(Block::P(text_para));
                                 frame.append(&mut inner_extra);
                                 j = next.max(j + 1);
                                 continue;
@@ -564,7 +599,7 @@ fn parse_paragraph(
                             extra.append(&mut pictures);
                         }
                         if !frame.is_empty() {
-                            extra.push(Block::Frame { width: 0, height: 0, blocks: frame });
+                            extra.push(Block::Frame { width: obj_w, height: obj_h, blocks: frame });
                         }
                         i = limit;
                         handled = true;
@@ -692,9 +727,7 @@ fn parse_table(
         if record.tag == TAG_PARA_HEADER {
             let (para, mut extra, next) = parse_paragraph(records, i, ctx, doc);
             let cell = current.get_or_insert_with(|| Cell::new(0, 0, 1, 1, 0));
-            if !para.is_empty() {
-                cell.blocks.push(Block::P(para));
-            }
+            cell.blocks.push(Block::P(para));
             cell.blocks.append(&mut extra);
             i = if next > i { next } else { i + 1 };
             continue;
@@ -1037,6 +1070,36 @@ mod tests {
         assert!(!style.bold);
         assert!(!style.italic);
         assert_eq!(style.color, 0);
+    }
+
+    #[test]
+    fn spacing_ratio_and_superscript_are_read() {
+        let mut payload = char_shape_payload(1000, 1 << 15, 0);
+        payload[14] = 90; // 장평 90%
+        payload[21] = (-5i8) as u8; // 자간 -5%
+        let style = read_char_shape(&payload, &[]);
+        assert_eq!(style.ratio, 90.0);
+        assert_eq!(style.spacing, -5.0);
+        assert!(style.superscript);
+        assert!(!style.subscript);
+    }
+
+    #[test]
+    fn para_line_spacing_kind_comes_from_properties3() {
+        // 고정값 300(HWPUNIT=3pt)은 300%가 아니다 — 종류(46번 자리)가 정한다.
+        let mut payload = vec![0u8; 54];
+        payload[24..28].copy_from_slice(&300u32.to_le_bytes());
+        payload[46..50].copy_from_slice(&1u32.to_le_bytes());
+        payload[50..54].copy_from_slice(&300u32.to_le_bytes());
+        let style = read_para_shape(&payload);
+        assert!(style.line_fixed);
+        assert_eq!(style.line_spacing, 300.0);
+        // 종류 0(%)이면 50번 자리 값을 쓴다.
+        payload[46..50].copy_from_slice(&0u32.to_le_bytes());
+        payload[50..54].copy_from_slice(&170u32.to_le_bytes());
+        let style = read_para_shape(&payload);
+        assert!(!style.line_fixed);
+        assert_eq!(style.line_spacing, 170.0);
     }
 
     #[test]

@@ -345,8 +345,10 @@ fn build_header(tables: &Tables) -> String {
             out,
             "<hh:fontRef hangul=\"{font}\" latin=\"{font}\" hanja=\"{font}\" japanese=\"{font}\" other=\"{font}\" symbol=\"{font}\" user=\"{font}\"/>"
         );
-        out.push_str("<hh:ratio hangul=\"100\" latin=\"100\" hanja=\"100\" japanese=\"100\" other=\"100\" symbol=\"100\" user=\"100\"/>");
-        out.push_str("<hh:spacing hangul=\"0\" latin=\"0\" hanja=\"0\" japanese=\"0\" other=\"0\" symbol=\"0\" user=\"0\"/>");
+        let ratio = style.ratio.round() as i64;
+        let _ = write!(out, "<hh:ratio hangul=\"{ratio}\" latin=\"{ratio}\" hanja=\"{ratio}\" japanese=\"{ratio}\" other=\"{ratio}\" symbol=\"{ratio}\" user=\"{ratio}\"/>");
+        let spacing = style.spacing.round() as i64;
+        let _ = write!(out, "<hh:spacing hangul=\"{spacing}\" latin=\"{spacing}\" hanja=\"{spacing}\" japanese=\"{spacing}\" other=\"{spacing}\" symbol=\"{spacing}\" user=\"{spacing}\"/>");
         out.push_str("<hh:relSz hangul=\"100\" latin=\"100\" hanja=\"100\" japanese=\"100\" other=\"100\" symbol=\"100\" user=\"100\"/>");
         out.push_str("<hh:offset hangul=\"0\" latin=\"0\" hanja=\"0\" japanese=\"0\" other=\"0\" symbol=\"0\" user=\"0\"/>");
         if style.bold {
@@ -360,6 +362,12 @@ fn build_header(tables: &Tables) -> String {
         }
         if style.strike {
             out.push_str("<hh:strikeout shape=\"SOLID\" color=\"#000000\"/>");
+        }
+        if style.superscript {
+            out.push_str("<hh:supscript/>");
+        }
+        if style.subscript {
+            out.push_str("<hh:subscript/>");
         }
         out.push_str("</hh:charPr>");
     }

@@ -28,6 +28,10 @@ public final class Layout {
         public final boolean underline;
         public final boolean strike;
         public final boolean sans;
+        public final float spacing;
+        public final float ratio;
+        public final boolean superscript;
+        public final boolean subscript;
         public final boolean pageNum;
         public final int color;
         public final Integer shade;
@@ -41,6 +45,10 @@ public final class Layout {
             this.underline = style.underline;
             this.strike = style.strike;
             this.sans = style.sans;
+            this.spacing = style.spacing;
+            this.ratio = style.ratio;
+            this.superscript = style.superscript;
+            this.subscript = style.subscript;
             this.pageNum = style.pageNum;
             this.color = style.color;
             this.shade = style.shade;
@@ -535,7 +543,9 @@ public final class Layout {
         int runStart = 0;
         float indent = hwp(para.indent);
         float available = Math.max(24f, width - Math.max(0f, hwp(para.marginLeft)) - Math.max(0f, hwp(para.marginRight)));
-        float widthLimit = Math.max(24f, available);
+        // 첫 줄은 들여쓰기만큼 좁아지고(양수), 내어쓰기(음수)면 그만큼 넓어집니다.
+        // 예전에는 첫 줄도 같은 폭으로 재서 들여쓰기 문단의 첫 줄이 원본보다 길었습니다.
+        float firstLimit = Math.max(24f, available - indent);
         boolean firstLine = true;
 
         for (Doc.Run run : para.runs) {
@@ -558,9 +568,10 @@ public final class Layout {
                 String piece = parts[part];
                 int i = 0;
                 while (i < piece.length()) {
+                    float widthLimit = firstLine ? firstLimit : available;
                     int breakAt = nextBreak(piece, i);
                     String token = piece.substring(i, breakAt);
-                    float tokenWidth = metrics.width(token, size, run.style.bold, run.style.italic, run.style.sans);
+                    float tokenWidth = segWidth(token, run.style, size);
                     if (!current.segs.isEmpty() && current.width + tokenWidth > widthLimit) {
                         out.add(current);
                         current = new Line();
@@ -573,8 +584,7 @@ public final class Layout {
                         // 한 단어가 한 줄보다 길면 글자 단위로 자릅니다.
                         int taken = 0;
                         for (int k = 0; k < token.length(); k++) {
-                            float pieceWidth = metrics.width(token.substring(taken, k + 1), size,
-                                    run.style.bold, run.style.italic, run.style.sans);
+                            float pieceWidth = segWidth(token.substring(taken, k + 1), run.style, size);
                             if (pieceWidth > widthLimit && taken < k) {
                                 appendSeg(current, token.substring(taken, k), run.style, size, spacing, fixedHeight);
                                 out.add(current);
@@ -676,12 +686,22 @@ public final class Layout {
         return i;
     }
 
+    /** 자간·장평·첨자를 반영한 글자 폭. 재는 쪽과 그리는 쪽(PagePainter)이 같은 규칙을 씁니다. */
+    private float segWidth(String text, Doc.Style style, float size) {
+        float drawSize = (style.superscript || style.subscript) ? size * 0.7f : size;
+        float width = metrics.width(text, drawSize, style.bold, style.italic, style.sans);
+        width *= style.ratio / 100f;
+        // 자간은 글자마다 크기 대비 %만큼 벌어집니다(마지막 글자 뒤는 빼지 않는 근사).
+        width += drawSize * style.spacing / 100f * text.length();
+        return Math.max(0f, width);
+    }
+
     private void appendSeg(Line line, String text, Doc.Style style, float size, float spacing,
                            float fixedHeight) {
         if (text.isEmpty()) {
             return;
         }
-        float width = metrics.width(text, size, style.bold, style.italic, style.sans);
+        float width = segWidth(text, style, size);
         line.segs.add(new Seg(text, style, size, width));
         line.width += width;
         line.height = Math.max(line.height, lineHeight(size, spacing, fixedHeight));
@@ -821,6 +841,11 @@ public final class Layout {
             }
             if (height <= cellBox.padTop + cellBox.padBottom) {
                 height += lineHeight(10f * unitPerPt * fontScale, 160f);
+            }
+            // 칸 높이는 문서가 정한 최소 높이(HWPUNIT)를 밑돌지 않습니다 — 신청서처럼
+            // 빈 칸 높이가 정해진 표가 글자 높이만으로 납작해지던 문제.
+            if (cell.height > 0) {
+                height = Math.max(height, hwp(cell.height));
             }
             cellBox.align = align;
             cellBox.height = height;

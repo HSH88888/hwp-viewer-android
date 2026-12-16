@@ -1,4 +1,4 @@
-# HWP 뷰어 · 에디터 v1.1.3
+# HWP 뷰어 · 에디터 v1.1.4
 
 안드로이드 **한글 문서 뷰어 + 에디터** `com.hsh.hwpviewer`.
 `.hwp`(HWP 5.0)와 `.hwpx`(HWPX)를 **인터넷 없이 기기 안에서** 열어 종이처럼 펼쳐 읽고,
@@ -23,6 +23,23 @@
  │                직접 구현: FAT/MiniFAT, ZIP 읽기·쓰기, XML, BMP, CRC32       │
  └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+## v1.1.4 에서 고친 것
+
+**정품(한글)과 쪽 나눔·줄 나눔이 달랐던 문제**
+- 글자 배율이 용지와 무관하게 약 2.06배로 키워져 있던 것을 용지 폭에서 나온 원본 비율로
+  교정했습니다. 한 줄 글자 수와 쪽 수가 원본에 가까워지고, 글자 크기 단계가 제곱으로
+  적용되던 이중 곱셈도 없앴습니다.
+- 자간·장평·위/아래첨자를 파싱부터 폭 계산·그리기까지 끝까지 전달합니다(HWPX 읽기·저장 포함).
+- 빈 문단을 버리지 않아 빈 줄과 쪽 나눔이 원본대로 유지됩니다.
+- 줄 간격 종류(%/고정값/최소)를 값 크기 추측이 아니라 문단 모양 속성으로 판정하고,
+  정렬도 3비트로 읽습니다.
+- 그림·글상자 크기를 개체 공통 속성에서 읽고, 표 칸 최소 높이와 첫 줄 들여쓰기를 배치에 반영합니다.
+
+**업데이트 확인**
+- 첫 화면 아래에 지금 버전과 [업데이트 확인] 버튼을 넣었습니다. 공개 update-list 의
+  versions.json 에서 이 앱 항목을 받아 versionCode 를 견주고, 새 버전이면 안내와
+  [다운로드] 버튼을 보여 줍니다. 문서 작업은 그대로 기기 안에서만 합니다.
 
 ## v1.1.3 에서 고친 것
 
@@ -171,13 +188,13 @@ build.sh                     aapt2 → javac → d8 → pack → zipalign → ap
 ## 빌드·검증
 
 ```sh
-sh build.sh              # → dist/hwp-viewer-1.1.3.apk  (Rust + 앱 + 릴리스 서명)
+sh build.sh              # → dist/hwp-viewer-1.1.4.apk  (Rust + 앱 + 릴리스 서명)
 sh build.sh --no-rust    # 앱만 다시
 sh tools/verify_all.sh   # Rust 34 · JNI 35 · Java 86 · APK 확인
-python3 tools/preview.py # → downloads/hwp-viewer-1.1.3-preview.png
+python3 tools/preview.py # → downloads/hwp-viewer-1.1.4-preview.png
 ```
 
-서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 4`, `versionName 1.1.3`,
+서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 5`, `versionName 1.1.4`,
 minSdk 30 / targetSdk 34, `arm64-v8a`.
 APK 는 `resources.arsc` 를 **비압축(ZIP_STORED)** 으로 넣고 `zipalign -f 4` 하므로 Android 11+ 에 설치됩니다.
 

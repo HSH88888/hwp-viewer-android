@@ -126,10 +126,16 @@ public final class PagePainter {
                 && selected.path.equals(line.path) && selected.cell == false;
         for (Layout.Seg seg : line.segs) {
             float size = Math.max(6f, seg.size);
-            paint.setTextSize(size);
+            boolean script = seg.superscript || seg.subscript;
+            float drawSize = script ? size * 0.7f : size;
+            paint.setTextSize(drawSize);
             paint.setTypeface(typeface(seg));
             paint.setColor(inkColor(seg.color, theme, backdrop));
-            float baseline = y + size * 1.02f;
+            // 자간·장평은 Layout.segWidth 와 같은 규칙으로 그립니다.
+            paint.setLetterSpacing(seg.spacing / 100f);
+            paint.setTextScaleX(seg.ratio / 100f);
+            float baseline = y + size * 1.02f
+                    + (seg.superscript ? -size * 0.35f : seg.subscript ? size * 0.18f : 0f);
 
             if (seg.pageNum) {
                 cursor += seg.width;
@@ -186,6 +192,8 @@ public final class PagePainter {
             cursor += seg.width;
             offset = segEnd;
         }
+        paint.setLetterSpacing(0f);
+        paint.setTextScaleX(1f);
         if (marked) {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(1f, 1.4f * Ui.density));

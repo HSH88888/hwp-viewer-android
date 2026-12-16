@@ -146,8 +146,11 @@ public final class DocView extends View {
         next.padTop = clamp(doc.page.top * scale, 6f, next.pageHeight * 0.22f);
         next.padBottom = clamp(doc.page.bottom * scale, 6f, next.pageHeight * 0.22f);
         next.fontScale = fontScale;
-        // 글자 크기는 화면 폭에 맞춘 상대값 — 종이 한 장이 화면에 들어오도록.
-        next.unitPerPt = next.pageWidth / 420f * 1.45f * fontScale;
+        // 1pt 가 몇 px 인지는 용지 폭에서 그대로 나옵니다 — 용지 폭(HWPUNIT/100 = pt)을
+        // 화면 쪽 폭(px)에 맞춘 값이라야 글자·여백·줄 나눔이 원본 종이와 같은 비율이 됩니다.
+        // (예전 pageWidth/420*1.45 는 A4 기준 글자를 약 2.05배로 키워 쪽 나눔이 완전히 달랐고,
+        //  fontScale 을 여기서 또 곱해 Layout 쪽 곱셈과 겹쳐 제곱으로 적용됐습니다.)
+        next.unitPerPt = next.pageWidth * 100f / Math.max(1f, doc.page.w);
         next.borderUnit = 1f;
         next.build();
         next.arrangeColumns(cols, gutter);

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""미리보기 (v1.1.3) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
+"""미리보기 (v1.1.4) — 실제 문서 내용과 이 앱의 화면 코드(UI·Layout·PagePainter)의
 색·치수·문구를 그대로 옮겨 그린 목업입니다.
 
 문서 본문은 **진짜 Rust 코어가 뽑은 결과**(`cargo run --example dump -- --json`)로 그리고,
 배치 규칙(용지 여백·줄 간격·표 칸 여백·열 폭)은 Layout.java 와 같은 숫자를 씁니다.
 
-    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.2-preview.png
+    python3 tools/preview.py   →  downloads/hwp-viewer-1.1.4-preview.png
 """
 import json
 import os
@@ -15,7 +15,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.3-preview.png")
+OUT = os.environ.get("PREVIEW_OUT", "/workspace/downloads/hwp-viewer-1.1.4-preview.png")
 SANS = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf"
 SERIF = "/usr/share/fonts/pickle-hwp/NotoSerifCJKkr-Regular.otf"
 # 굵은 글꼴 파일이 따로 없어 같은 글꼴로 그립니다(모양은 같고 굵기만 다름).
@@ -693,12 +693,12 @@ def panel_document(data, page_index, title, file_name, status, page_label=None, 
     status_y = PANEL_H - footnote_h - 22
     room = status_y - top - 10
     avail = PANEL_W - 20
-    built = build_page(View(data, avail, avail / 420.0 * 1.45, font_scale))
+    built = build_page(View(data, avail, avail * 100.0 / float(data.get("page", {}).get("w", 59528) or 59528), font_scale))
     if fit == "높이 맞춤":
         # 쪽 하나가 화면 높이에 통째로 들어오게 — 가로를 그 비율만큼 좁혀 가운데에 놓습니다.
         if built.height > room:
             narrow = room / (built.height / built.width)
-            built = build_page(View(data, narrow, narrow / 420.0 * 1.45, font_scale))
+            built = build_page(View(data, narrow, narrow * 100.0 / float(data.get("page", {}).get("w", 59528) or 59528), font_scale))
     if page_label is None:
         page_label = "%d / %d 쪽" % (page_index + 1, len(built.pages))
     x0 = 10 + max(0.0, (avail - built.width) / 2.0)
@@ -734,7 +734,7 @@ def panel_spread(data, page_index, title, file_name, status, page_label, dark=Fa
     ratio = data.get("page", {}).get("h", 84188) / float(data.get("page", {}).get("w", 59528) or 59528)
     page_w = min(column, page_h / ratio)
     page_h = page_w * ratio
-    built = build_page(View(data, page_w, page_w / 420.0 * 1.45, font_scale))
+    built = build_page(View(data, page_w, page_w * 100.0 / float(data.get("page", {}).get("w", 59528) or 59528), font_scale))
     used = built.width * 2 + gutter
     left = (width - used) / 2.0
     d.rectangle([0, P(top), P(width), P(top + room)], fill=(DARK_DESK if dark else DESK))
@@ -757,7 +757,7 @@ def panel_save(data, saved_bytes):
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, P(PANEL_W), P(PANEL_H)], fill=DESK)
     view = {"width": PANEL_W, "height": PANEL_H}
-    built = build_page(View(data, PANEL_W - 20, (PANEL_W - 20) / 420.0 * 1.45))
+    built = build_page(View(data, PANEL_W - 20, (PANEL_W - 20) * 100.0 / float(data.get("page", {}).get("w", 59528) or 59528)))
     draw_doc(d, built, (10, 96, PANEL_W - 20, PANEL_H - 132), False, page_index=0)
     draw_top_bar(d, view, False, data.get("title") or "회칙(2027)", "회칙(2027).hwpx", mode=True)
     draw_edit_bar(d, view, False, "HWPX저장")
