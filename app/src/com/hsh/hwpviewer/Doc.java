@@ -17,6 +17,8 @@ public final class Doc {
     public String title = "";
     public int handle;
     public int undo;
+    public int redo;
+    public int count = -1;
     public boolean pageNumber;
     public final Page page = new Page();
     public final List<Block> blocks = new ArrayList<>();
@@ -191,6 +193,8 @@ public final class Doc {
         Doc doc = new Doc();
         doc.handle = Json.integer(root, "handle", 0);
         doc.undo = Json.integer(root, "undo", 0);
+        doc.redo = Json.integer(root, "redo", 0);
+        doc.count = Json.integer(root, "count", -1);
         doc.format = Json.string(root, "format", "");
         doc.version = Json.string(root, "version", "");
         doc.title = Json.string(root, "title", "");

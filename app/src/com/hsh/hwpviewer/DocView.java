@@ -49,6 +49,8 @@ public final class DocView extends View {
     public final List<Hit> hits = new ArrayList<>();
     public int currentHit = -1;
     public Layout.Target selected;
+    /** 전체 선택 표시 — 모든 쪽에 선택 색을 덧씌웁니다. */
+    public boolean selectAll;
     public OnTargetListener targetListener;
 
     private final float margin;
@@ -243,6 +245,16 @@ public final class DocView extends View {
             canvas.drawRect(x + 2f, y + 3f, x + page.width + 2f, y + page.height + 3f, paint);
             PagePainter.drawPage(canvas, layout, page, x, y, theme, paint, doc, bitmaps, hits,
                     currentHit, editMode ? selected : null, i);
+            if (editMode && selectAll) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(dark ? 0x334A7FB5 : 0x332F6FED);
+                canvas.drawRect(x, y, x + page.width, y + page.height, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, 1.4f * Ui.density));
+                paint.setColor(theme.accent);
+                canvas.drawRect(x, y, x + page.width, y + page.height, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
         }
     }
 

@@ -32,7 +32,9 @@ public final class HwpCore {
     public static native String nativeSetText(int handle, String path, String text);
 
     /**
-     * 서식을 바꿉니다 — bold · italic · underline · strike · color · size · align · sans · shade · lineSpacing.
+     * 서식을 바꿉니다 — bold · italic · underline · strike · color · size · align · sans · shade · lineSpacing ·
+     * superscript · subscript · spacingDelta · ratioDelta · indentDelta · marginLeftDelta ·
+     * spaceBeforeDelta · spaceAfterDelta · pageBreak · bullet · number.
      * 값이 빈 참/거짓 항목은 지금 상태를 뒤집습니다.
      */
     public static native String nativeFormat(int handle, String path, String field, String value);
@@ -45,6 +47,19 @@ public final class HwpCore {
 
     /** 실행 취소 — 고치기 전 문서로 되돌립니다. */
     public static native String nativeUndo(int handle);
+
+    /** 다시 실행 — 실행 취소로 물러난 편집을 다시 적용합니다. */
+    public static native String nativeRedo(int handle);
+
+    /**
+     * 편집 연산 모음 — replaceAll(a=찾을 말, b=바꿀 말) · insertTable(a=행, b=열) ·
+     * tableOp(a=작업, b=값) · headerFooter(a=header/footer, b=글) · insertText(a=글).
+     * 판단과 문서 변경은 전부 Rust 코어가 합니다.
+     */
+    public static native String nativeOp(int handle, String op, String path, String a, String b);
+
+    /** 그림 파일 바이트(PNG·JPEG·GIF)를 넣어 고른 문단 뒤에 둡니다. */
+    public static native String nativeInsertImage(int handle, String path, byte[] data);
 
     /** 지금 문서를 표준 `.hwpx` 바이트로. */
     public static native byte[] nativeSave(int handle);

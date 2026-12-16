@@ -55,6 +55,7 @@ public class ViewerActivity extends Activity {
 
     private static final int REQUEST_PDF = 2101;
     private static final int REQUEST_SAVE = 2102;
+    private static final int REQUEST_IMAGE = 2103;
     private static final float[] FONT_SCALES = {0.85f, 1.0f, 1.3f};
     private static final String[] FONT_LABELS = {"작게", "보통", "크게"};
     private static final String[] PALETTE = {
@@ -84,8 +85,15 @@ public class ViewerActivity extends Activity {
     private TextView boldButton;
     private TextView italicButton;
     private TextView underlineButton;
+    private TextView strikeButton;
+    private TextView supButton;
+    private TextView subButton;
+    private TextView fontButton;
     private TextView undoButton;
+    private TextView redoButton;
     private TextView alignButton;
+    private TextView lineSpacingButton;
+    private boolean selectAll;
 
     private boolean dark;
     private boolean editMode;
@@ -328,7 +336,7 @@ public class ViewerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
         root.addView(readBarScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
 
-        // 편집 서식줄
+        // 편집 서식줄 — 리본형 가로 스크롤 도구 모음. 묶음마다 구분선을 둡니다.
         editBarScroll = new HorizontalScrollView(this);
         editBarScroll.setHorizontalScrollBarEnabled(false);
         editBar = new LinearLayout(this);
@@ -336,95 +344,139 @@ public class ViewerActivity extends Activity {
         editBar.setGravity(Gravity.CENTER_VERTICAL);
         editBar.setPadding(dp(10), 0, dp(10), dp(4));
 
-        boldButton = formatButton("B", "굵게", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                applyFormat("bold", "");
-            }
+        addEditButton("글 고치기", "고른 문단·칸의 글 고치기", new View.OnClickListener() {
+            @Override public void onClick(View view) { editSelectedText(); }
+        });
+        undoButton = addEditButton("↩ 취소", "실행 취소", new View.OnClickListener() {
+            @Override public void onClick(View view) { undo(); }
+        });
+        redoButton = addEditButton("↪ 다시", "다시 실행", new View.OnClickListener() {
+            @Override public void onClick(View view) { redo(); }
+        });
+        editSeparator();
+        addEditButton("복사", "고른 글 복사", new View.OnClickListener() {
+            @Override public void onClick(View view) { copySelected(false); }
+        });
+        addEditButton("잘라내기", "고른 글 잘라내기", new View.OnClickListener() {
+            @Override public void onClick(View view) { copySelected(true); }
+        });
+        addEditButton("붙여넣기", "복사한 글 붙여넣기", new View.OnClickListener() {
+            @Override public void onClick(View view) { pasteClipboard(); }
+        });
+        addEditButton("전체 선택", "문서 전체 선택", new View.OnClickListener() {
+            @Override public void onClick(View view) { selectEverything(); }
+        });
+        editSeparator();
+        boldButton = addEditButton("B", "굵게", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("bold", ""); }
         });
         boldButton.setTypeface(Ui.serifBold);
-        editBar.addView(boldButton, formatParams(6));
-
-        italicButton = formatButton("I", "기울임", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                applyFormat("italic", "");
-            }
+        italicButton = addEditButton("I", "기울임", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("italic", ""); }
         });
         italicButton.setTypeface(Ui.serifItalic);
-        editBar.addView(italicButton, formatParams(6));
-
-        underlineButton = formatButton("U", "밑줄", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                applyFormat("underline", "");
-            }
+        underlineButton = addEditButton("U", "밑줄", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("underline", ""); }
         });
-        editBar.addView(underlineButton, formatParams(6));
-
-        TextView color = formatButton("색", "글자 색", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                pickColor();
-            }
+        strikeButton = addEditButton("S", "취소선", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("strike", ""); }
         });
-        editBar.addView(color, formatParams(6));
-
-        TextView smaller = formatButton("가-", "글자 작게", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                stepFontSize(-1f);
-            }
+        supButton = addEditButton("x²", "위첨자", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("superscript", ""); }
         });
-        editBar.addView(smaller, formatParams(6));
-
-        TextView bigger = formatButton("가+", "글자 크게", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                stepFontSize(1f);
-            }
+        subButton = addEditButton("x₂", "아래첨자", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("subscript", ""); }
         });
-        editBar.addView(bigger, formatParams(6));
-
-        alignButton = formatButton("정렬", "문단 정렬", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                cycleAlign();
-            }
+        fontButton = addEditButton("명조", "명조/고딕 바꾸기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("sans", ""); }
         });
-        editBar.addView(alignButton, formatParams(6));
-
-        TextView add = formatButton("+문단", "문단 넣기", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                addParagraph();
-            }
+        addEditButton("색", "글자 색", new View.OnClickListener() {
+            @Override public void onClick(View view) { pickColor(); }
         });
-        editBar.addView(add, formatParams(6));
-
-        TextView remove = formatButton("문단−", "문단 지우기", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                deleteParagraph();
-            }
+        addEditButton("음영", "글자 배경색", new View.OnClickListener() {
+            @Override public void onClick(View view) { pickShade(); }
         });
-        editBar.addView(remove, formatParams(6));
-
-        undoButton = formatButton("실행취소", "실행 취소", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                undo();
-            }
+        addEditButton("가−", "글자 작게", new View.OnClickListener() {
+            @Override public void onClick(View view) { stepFontSize(-1f); }
         });
-        editBar.addView(undoButton, formatParams(6));
-
-        TextView saveEdit = formatButton("HWPX로 저장", "HWPX로 저장", new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                saveHwpx();
-            }
+        addEditButton("가+", "글자 크게", new View.OnClickListener() {
+            @Override public void onClick(View view) { stepFontSize(1f); }
         });
-        editBar.addView(saveEdit, formatParams(0));
+        addEditButton("크기▾", "글자 크기 고르기", new View.OnClickListener() {
+            @Override public void onClick(View view) { pickFontSize(); }
+        });
+        addEditButton("자간−", "자간 좁히기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("spacingDelta", "-2"); }
+        });
+        addEditButton("자간+", "자간 넓히기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("spacingDelta", "2"); }
+        });
+        addEditButton("장평−", "장평 줄이기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("ratioDelta", "-5"); }
+        });
+        addEditButton("장평+", "장평 늘리기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("ratioDelta", "5"); }
+        });
+        editSeparator();
+        alignButton = addEditButton("정렬", "문단 정렬 바꾸기", new View.OnClickListener() {
+            @Override public void onClick(View view) { cycleAlign(); }
+        });
+        lineSpacingButton = addEditButton("줄간격", "줄 간격 고르기", new View.OnClickListener() {
+            @Override public void onClick(View view) { pickLineSpacing(); }
+        });
+        addEditButton("들여쓰기", "첫 줄 들여쓰기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("indentDelta", "10"); }
+        });
+        addEditButton("내어쓰기", "첫 줄 내어쓰기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("indentDelta", "-10"); }
+        });
+        addEditButton("왼쪽여백+", "문단 왼쪽 여백 늘리기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("marginLeftDelta", "10"); }
+        });
+        addEditButton("앞간격+", "문단 앞 간격 늘리기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("spaceBeforeDelta", "6"); }
+        });
+        addEditButton("뒤간격+", "문단 뒤 간격 늘리기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("spaceAfterDelta", "6"); }
+        });
+        addEditButton("• 글머리", "글머리표 넣기/빼기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("bullet", ""); }
+        });
+        addEditButton("1. 번호", "번호 매기기/빼기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("number", ""); }
+        });
+        editSeparator();
+        addEditButton("+문단", "문단 넣기", new View.OnClickListener() {
+            @Override public void onClick(View view) { addParagraph(); }
+        });
+        addEditButton("문단−", "문단 지우기", new View.OnClickListener() {
+            @Override public void onClick(View view) { deleteParagraph(); }
+        });
+        addEditButton("쪽 나누기", "이 문단 앞에서 쪽 나누기", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyFormat("pageBreak", ""); }
+        });
+        addEditButton("표 넣기", "표 삽입", new View.OnClickListener() {
+            @Override public void onClick(View view) { pickInsertTable(); }
+        });
+        addEditButton("그림 넣기", "그림 삽입", new View.OnClickListener() {
+            @Override public void onClick(View view) { pickInsertImage(); }
+        });
+        addEditButton("머리말", "머리말 고치기", new View.OnClickListener() {
+            @Override public void onClick(View view) { promptHeaderFooter("header"); }
+        });
+        addEditButton("꼬리말", "꼬리말 고치기", new View.OnClickListener() {
+            @Override public void onClick(View view) { promptHeaderFooter("footer"); }
+        });
+        editSeparator();
+        addEditButton("표 작업▾", "행·열·병합·칸 서식", new View.OnClickListener() {
+            @Override public void onClick(View view) { pickTableOp(); }
+        });
+        addEditButton("찾기·바꾸기", "문서 전체에서 찾아 바꾸기", new View.OnClickListener() {
+            @Override public void onClick(View view) { promptReplace(); }
+        });
+        addEditButton("HWPX로 저장", "HWPX로 저장", new View.OnClickListener() {
+            @Override public void onClick(View view) { saveHwpx(); }
+        });
 
         editBarScroll.addView(editBar, new HorizontalScrollView.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
@@ -543,6 +595,21 @@ public class ViewerActivity extends Activity {
         view.setBackground(Ui.box(dark ? Ui.DARK_CARD : Ui.CARD, dark ? Ui.DARK_LINE : Ui.LINE, 8, this));
         view.setOnClickListener(listener);
         return view;
+    }
+
+    private TextView addEditButton(String text, String description, View.OnClickListener listener) {
+        TextView button = formatButton(text, description, listener);
+        button.setPadding(dp(9), 0, dp(9), 0);
+        editBar.addView(button, formatParams(6));
+        return button;
+    }
+
+    private void editSeparator() {
+        TextView separator = Ui.label(this, "│", 13f, dark ? Ui.DARK_SUB : Ui.SUB);
+        separator.setGravity(Gravity.CENTER);
+        separator.setTag("separator");
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(14), dp(32));
+        editBar.addView(separator, params);
     }
 
     private LinearLayout.LayoutParams formatParams(int rightMargin) {
@@ -682,7 +749,7 @@ public class ViewerActivity extends Activity {
         }
         for (int i = 0; i < editBar.getChildCount(); i++) {
             View child = editBar.getChildAt(i);
-            if (child instanceof TextView) {
+            if (child instanceof TextView && !"separator".equals(child.getTag())) {
                 TextView view = (TextView) child;
                 view.setTextColor(ink);
                 view.setBackground(Ui.box(dark ? Ui.DARK_CARD : Ui.CARD,
@@ -693,6 +760,40 @@ public class ViewerActivity extends Activity {
             boolean canUndo = doc != null && doc.undo > 0;
             undoButton.setTextColor(canUndo ? ink : (dark ? Ui.DARK_SUB : Ui.SUB));
         }
+        if (redoButton != null) {
+            boolean canRedo = doc != null && doc.redo > 0;
+            redoButton.setTextColor(canRedo ? ink : (dark ? Ui.DARK_SUB : Ui.SUB));
+        }
+        // 고른 문단의 현재 서식을 버튼에 표시합니다.
+        Doc.Para para = (doc == null || selectedPath.isEmpty())
+                ? null : findPara(doc.blocks, selectedPath);
+        Doc.Style style = (para == null || para.runs.isEmpty()) ? null : para.runs.get(0).style;
+        markToggle(boldButton, style != null && style.bold, ink);
+        markToggle(italicButton, style != null && style.italic, ink);
+        markToggle(underlineButton, style != null && style.underline, ink);
+        markToggle(strikeButton, style != null && style.strike, ink);
+        markToggle(supButton, style != null && style.superscript, ink);
+        markToggle(subButton, style != null && style.subscript, ink);
+        if (fontButton != null) {
+            fontButton.setText(style != null && style.sans ? "고딕" : "명조");
+        }
+        if (alignButton != null) {
+            alignButton.setText(para == null ? "정렬" : alignLabel(para.align));
+        }
+        if (lineSpacingButton != null) {
+            lineSpacingButton.setText(para == null || para.lineFixed
+                    ? "줄간격" : "줄 " + Math.round(para.lineSpacing) + "%");
+        }
+    }
+
+    private void markToggle(TextView button, boolean active, int ink) {
+        if (button == null) {
+            return;
+        }
+        button.setTextColor(active ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : ink);
+        button.setBackground(Ui.box(
+                active ? (dark ? Ui.DARK_ACCENT_SOFT : Ui.ACCENT_SOFT) : (dark ? Ui.DARK_CARD : Ui.CARD),
+                active ? (dark ? Ui.DARK_ACCENT : Ui.ACCENT) : (dark ? Ui.DARK_LINE : Ui.LINE), 8, this));
     }
 
     // ── 문서 열기 · 새 문서
@@ -964,6 +1065,8 @@ public class ViewerActivity extends Activity {
         if (!on) {
             selectedPath = "";
             selectedText = "";
+            selectAll = false;
+            docView.selectAll = false;
         }
         applyTheme();
         docView.invalidate();
@@ -975,11 +1078,38 @@ public class ViewerActivity extends Activity {
     }
 
     private void onTargetPicked(Layout.Target target) {
+        boolean again = target.path.equals(selectedPath);
         selectedPath = target.path;
         selectedText = target.text;
+        selectAll = false;
+        docView.selectAll = false;
+        docView.invalidate();
+        restyleEditBar(dark ? Ui.DARK_INK : Ui.INK);
+        if (again) {
+            promptEdit(target);
+            return;
+        }
         String label = selectedText.length() > 24 ? selectedText.substring(0, 24) + "…" : selectedText;
-        showStatus("고를 곳: " + (label.isEmpty() ? "(빈 문단)" : label), false);
+        showStatus("선택: " + (label.isEmpty() ? "(빈 문단)" : label)
+                + " · 다시 탭하면 글 고치기", false);
+    }
+
+    private void editSelectedText() {
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Layout.Target target = new Layout.Target();
+        target.path = selectedPath;
+        target.text = selectedText;
+        target.cell = isCellPath(selectedPath);
         promptEdit(target);
+    }
+
+    private static boolean isCellPath(String path) {
+        int at = path.lastIndexOf(':');
+        String last = at < 0 ? path : path.substring(at + 1);
+        return last.startsWith("c");
     }
 
     private void promptEdit(final Layout.Target target) {
@@ -1166,6 +1296,321 @@ public class ViewerActivity extends Activity {
         builder.show();
     }
 
+
+    private void redo() {
+        if (doc == null) {
+            return;
+        }
+        final int handle = doc.handle;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeRedo(handle);
+                applyResult(json, "다시 실행했어요.");
+            }
+        }, "hwp-redo").start();
+    }
+
+    /** Rust 코어 편집 연산(nativeOp)을 부릅니다. 판단·변경은 코어가 합니다. */
+    private void runOp(final String op, final String a, final String b, final String message) {
+        if (doc == null) {
+            return;
+        }
+        final int handle = doc.handle;
+        final String path = selectedPath;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = HwpCore.nativeOp(handle, op, path, a, b);
+                applyResult(json, message);
+            }
+        }, "hwp-op").start();
+    }
+
+    private void copySelected(boolean cut) {
+        if (doc == null) {
+            return;
+        }
+        String text;
+        if (selectAll) {
+            text = doc.plainText();
+        } else if (!selectedPath.isEmpty()) {
+            Doc.Para para = findPara(doc.blocks, selectedPath);
+            text = para != null ? para.text() : selectedText;
+        } else {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("HWP 뷰어", text));
+        }
+        if (cut && !selectAll && !selectedPath.isEmpty()) {
+            commitText(selectedPath, "");
+            showStatus("잘라냈어요.", false);
+        } else {
+            showStatus("복사했어요.", false);
+        }
+    }
+
+    private void pasteClipboard() {
+        if (doc == null) {
+            return;
+        }
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        CharSequence text = null;
+        if (clipboard != null && clipboard.hasPrimaryClip()
+                && clipboard.getPrimaryClip().getItemCount() > 0) {
+            text = clipboard.getPrimaryClip().getItemAt(0).coerceToText(this);
+        }
+        if (text == null || text.toString().trim().isEmpty()) {
+            Toast.makeText(this, "복사한 글이 없어요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        runOp("insertText", text.toString(), "", "붙여넣었어요.");
+    }
+
+    private void selectEverything() {
+        selectAll = true;
+        docView.selectAll = true;
+        docView.invalidate();
+        showStatus("문서 전체를 선택했어요. [복사]를 누르면 전체 글이 복사됩니다.", false);
+    }
+
+    private void pickShade() {
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] names = {"음영 없음", "노랑", "연두", "하늘", "분홍", "회색"};
+        final String[] values = {"none", "#ffff00", "#c8f0c8", "#c8e0ff", "#ffd0e0", "#dddddd"};
+        new AlertDialog.Builder(this)
+                .setTitle("글자 배경색(음영)")
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        applyFormat("shade", values[which]);
+                    }
+                })
+                .show();
+    }
+
+    private void pickFontSize() {
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] sizes = {"8", "9", "10", "11", "12", "14", "16", "18", "20", "24", "28", "32"};
+        String[] labels = new String[sizes.length];
+        for (int i = 0; i < sizes.length; i++) {
+            labels[i] = sizes[i] + "pt";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("글자 크기")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        applyFormat("size", sizes[which]);
+                    }
+                })
+                .show();
+    }
+
+    private void pickLineSpacing() {
+        if (selectedPath.isEmpty()) {
+            Toast.makeText(this, "먼저 문단이나 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] values = {"100", "120", "140", "160", "180", "200", "250", "300"};
+        String[] labels = new String[values.length];
+        for (int i = 0; i < values.length; i++) {
+            labels[i] = values[i] + "%";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("줄 간격")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        applyFormat("lineSpacing", values[which]);
+                    }
+                })
+                .show();
+    }
+
+    private void pickInsertTable() {
+        final String[][] sizes = {
+                {"2", "2"}, {"2", "3"}, {"3", "3"}, {"3", "4"}, {"4", "4"}, {"5", "4"}, {"5", "5"}
+        };
+        String[] labels = new String[sizes.length];
+        for (int i = 0; i < sizes.length; i++) {
+            labels[i] = sizes[i][0] + "행 × " + sizes[i][1] + "열";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("표 넣기 (고른 문단 뒤)")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        runOp("insertTable", sizes[which][0], sizes[which][1], "표를 넣었어요.");
+                    }
+                })
+                .show();
+    }
+
+    private void pickInsertImage() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        try {
+            startActivityForResult(intent, REQUEST_IMAGE);
+        } catch (RuntimeException problem) {
+            showStatus("그림을 고를 앱을 찾지 못했어요.", true);
+        }
+    }
+
+    private void insertImageFrom(Uri uri) {
+        if (doc == null || uri == null) {
+            return;
+        }
+        final int handle = doc.handle;
+        final String path = selectedPath;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    InputStream input = getContentResolver().openInputStream(uri);
+                    if (input == null) {
+                        throw new java.io.IOException("그림을 열지 못했어요.");
+                    }
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[16384];
+                    int read;
+                    while ((read = input.read(chunk)) > 0) {
+                        buffer.write(chunk, 0, read);
+                        if (buffer.size() > 20 * 1024 * 1024) {
+                            throw new java.io.IOException("그림이 너무 커요(20MB 이하).");
+                        }
+                    }
+                    input.close();
+                    final String json = HwpCore.nativeInsertImage(handle, path, buffer.toByteArray());
+                    applyResult(json, "그림을 넣었어요.");
+                } catch (final Exception problem) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            showStatus("그림을 넣지 못했어요: " + problem.getMessage(), true);
+                        }
+                    });
+                }
+            }
+        }, "hwp-image").start();
+    }
+
+    private void promptHeaderFooter(final String which) {
+        if (doc == null) {
+            return;
+        }
+        java.util.List<Doc.Block> blocks = "header".equals(which) ? doc.header : doc.footer;
+        String current = "";
+        if (!blocks.isEmpty() && blocks.get(0) instanceof Doc.Para) {
+            current = ((Doc.Para) blocks.get(0)).text().replace('#', ' ').trim();
+        }
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(current);
+        input.setHint("예: - {쪽} -   ({쪽} 자리에 쪽 번호)");
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        new AlertDialog.Builder(this)
+                .setTitle("header".equals(which) ? "머리말" : "꼬리말")
+                .setMessage("빈 칸으로 저장하면 지워집니다. {쪽} 이라고 쓰면 자동 쪽 번호가 들어갑니다.")
+                .setView(input)
+                .setPositiveButton("저장", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int whichButton) {
+                        runOp("headerFooter", which, input.getText().toString(),
+                                "header".equals(which) ? "머리말을 바꿨어요." : "꼬리말을 바꿨어요.");
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    private void pickTableOp() {
+        if (selectedPath.isEmpty() || !selectedPath.contains(":c")) {
+            Toast.makeText(this, "먼저 표 칸을 탭하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] labels = {
+                "아래에 행 넣기", "위에 행 넣기", "이 행 지우기",
+                "오른쪽에 열 넣기", "왼쪽에 열 넣기", "이 열 지우기",
+                "오른쪽 칸과 병합", "아래 칸과 병합", "칸 나누기",
+                "칸 배경색", "칸 테두리 켜기/끄기", "칸 세로 정렬 바꾸기"
+        };
+        final String[] ops = {
+                "addRowBelow", "addRowAbove", "deleteRow",
+                "addColRight", "addColLeft", "deleteCol",
+                "mergeRight", "mergeDown", "splitCell",
+                "cellFill", "cellBorder", "cellValign"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("표 작업")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if ("cellFill".equals(ops[which])) {
+                            pickCellFill();
+                        } else {
+                            runOp("tableOp", ops[which], "", labels[which] + " 완료");
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void pickCellFill() {
+        final String[] names = {"배경 없음", "연회색", "연노랑", "연하늘", "연분홍", "연두"};
+        final String[] values = {"none", "#eeeeee", "#fff2cc", "#ddebf7", "#fce4ec", "#e2efda"};
+        new AlertDialog.Builder(this)
+                .setTitle("칸 배경색")
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        runOp("tableOp", "cellFill", values[which], "칸 배경색을 바꿨어요.");
+                    }
+                })
+                .show();
+    }
+
+    private void promptReplace() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(16), dp(8), dp(16), dp(4));
+        final EditText find = new EditText(this);
+        find.setSingleLine(true);
+        find.setHint("찾을 말");
+        form.addView(find);
+        final EditText replace = new EditText(this);
+        replace.setSingleLine(true);
+        replace.setHint("바꿀 말");
+        form.addView(replace);
+        new AlertDialog.Builder(this)
+                .setTitle("찾기·바꾸기 (문서 전체)")
+                .setView(form)
+                .setPositiveButton("모두 바꾸기", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String from = find.getText().toString();
+                        if (from.isEmpty()) {
+                            Toast.makeText(ViewerActivity.this, "찾을 말을 넣어 주세요.",
+                                    Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        runOp("replaceAll", from, replace.getText().toString(), "바꿨어요.");
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
     /** 코어가 돌려준 JSON 으로 화면을 다시 그립니다. */
     private void applyResult(final String json, final String message) {
         runOnUiThread(new Runnable() {
@@ -1187,11 +1632,23 @@ public class ViewerActivity extends Activity {
                 next.fileName = doc.fileName;
                 next.title = doc.title;
                 doc = next;
-                docView.selected = null;
                 docView.refresh(doc);
+                // 고른 자리를 그대로 표시해 서식을 이어서 바꿀 수 있게 합니다.
+                if (!selectedPath.isEmpty()) {
+                    Layout.Target target = new Layout.Target();
+                    target.path = selectedPath;
+                    target.cell = isCellPath(selectedPath);
+                    docView.selected = target;
+                    Doc.Para para = findPara(doc.blocks, selectedPath);
+                    if (para != null) {
+                        selectedText = para.text();
+                    }
+                }
                 restyleEditBar(dark ? Ui.DARK_INK : Ui.INK);
                 updatePageLabel();
-                if (message != null) {
+                if (message != null && doc.count >= 0) {
+                    showStatus(message + " (" + doc.count + "곳)", false);
+                } else if (message != null) {
                     showStatus(message, false);
                 } else {
                     showStatus("고쳤어요 · 되돌리기 " + doc.undo + "단계", false);
@@ -1802,7 +2259,9 @@ public class ViewerActivity extends Activity {
             return;
         }
         final Uri target = data.getData();
-        if (requestCode == REQUEST_PDF) {
+        if (requestCode == REQUEST_IMAGE) {
+            insertImageFrom(target);
+        } else if (requestCode == REQUEST_PDF) {
             Toast.makeText(this, "PDF 를 만드는 중…", Toast.LENGTH_SHORT).show();
             new Thread(new Runnable() {
                 @Override

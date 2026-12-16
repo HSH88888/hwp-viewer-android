@@ -70,7 +70,7 @@ const MANIFEST_XML: &str = concat!(
 
 fn char_key(style: &CharStyle) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{:?}|{}",
+        "{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}",
         style.size,
         style.bold,
         style.italic,
@@ -78,7 +78,11 @@ fn char_key(style: &CharStyle) -> String {
         style.strike,
         style.color,
         style.shade,
-        style.sans
+        style.sans,
+        style.spacing,
+        style.ratio,
+        style.superscript,
+        style.subscript
     )
 }
 

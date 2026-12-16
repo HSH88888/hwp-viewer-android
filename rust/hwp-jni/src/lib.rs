@@ -24,13 +24,15 @@ struct Slot {
     doc: Doc,
     /// 고치기 전 문서들 (뒤로 갈수록 최근).
     history: Vec<Doc>,
+    /// 실행 취소로 물러난 문서들 (다시 실행용).
+    future: Vec<Doc>,
     /// 처음 연 파일 바이트(.hwpx 면 미리보기 같은 항목을 살립니다).
     original: Option<Vec<u8>>,
 }
 
 impl Slot {
     fn new(doc: Doc, original: Option<Vec<u8>>) -> Slot {
-        Slot { doc, history: Vec::new(), original }
+        Slot { doc, history: Vec::new(), future: Vec::new(), original }
     }
 
     fn snapshot(&mut self) {
@@ -43,7 +45,19 @@ impl Slot {
     fn undo(&mut self) -> bool {
         match self.history.pop() {
             Some(doc) => {
-                self.doc = doc;
+                let current = std::mem::replace(&mut self.doc, doc);
+                self.future.push(current);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn redo(&mut self) -> bool {
+        match self.future.pop() {
+            Some(doc) => {
+                let current = std::mem::replace(&mut self.doc, doc);
+                self.history.push(current);
                 true
             }
             None => false,
@@ -85,13 +99,13 @@ fn guard(work: impl FnOnce() -> String) -> String {
     }
 }
 
-/// 문서 JSON 에 handle 과 실행 취소 가능 횟수를 끼워 넣습니다.
-fn with_handle(json: String, handle: i32, undo: usize) -> String {
+/// 문서 JSON 에 handle 과 실행 취소/다시 실행 가능 횟수를 끼워 넣습니다.
+fn with_handle(json: String, handle: i32, undo: usize, redo: usize) -> String {
     let head = "{\"ok\":true,";
     if json.starts_with(head) {
-        let mut out = String::with_capacity(json.len() + 32);
+        let mut out = String::with_capacity(json.len() + 48);
         out.push_str(head);
-        out.push_str(&format!("\"handle\":{handle},\"undo\":{undo},"));
+        out.push_str(&format!("\"handle\":{handle},\"undo\":{undo},\"redo\":{redo},"));
         out.push_str(&json[head.len()..]);
         out
     } else {
@@ -140,7 +154,7 @@ pub extern "system" fn Java_com_hsh_hwpviewer_HwpCore_nativeOpen<'local>(
         Ok(doc) => {
             let json = doc.to_json();
             let (handle, _) = register(Slot::new(doc, Some(bytes)));
-            with_handle(json, handle, 0)
+            with_handle(json, handle, 0, 0)
         }
         Err(error) => fail(&error.message),
     });
@@ -157,7 +171,7 @@ pub extern "system" fn Java_com_hsh_hwpviewer_HwpCore_nativeNew<'local>(
         let doc = Doc::new_empty();
         let json = doc.to_json();
         let (handle, _) = register(Slot::new(doc, None));
-        with_handle(json, handle, 0)
+        with_handle(json, handle, 0, 0)
     });
     to_jstring(&mut env, result)
 }
@@ -229,23 +243,44 @@ fn get_string(env: &mut JNIEnv, value: &JString) -> String {
 }
 
 fn after_edit(handle: i32, work: impl FnOnce(&mut Doc) -> hwp_core::Result<()>) -> String {
+    after_edit_count(handle, move |doc| work(doc).map(|()| None))
+}
+
+/// 편집 결과에 개수(바꾼 개수 등)를 함께 실을 수 있는 판.
+fn after_edit_count(
+    handle: i32,
+    work: impl FnOnce(&mut Doc) -> hwp_core::Result<Option<usize>>,
+) -> String {
     guard(|| {
         let result = lock_slot(handle, |slot| {
             let before = slot.doc.clone();
             match work(&mut slot.doc) {
-                Ok(()) => {
+                Ok(count) => {
                     slot.history.push(before);
                     if slot.history.len() > MAX_UNDO {
                         slot.history.remove(0);
                     }
-                    (slot.doc.to_json(), slot.history.len(), None)
+                    slot.future.clear();
+                    (slot.doc.to_json(), slot.history.len(), count, None)
                 }
-                Err(error) => (String::new(), slot.history.len(), Some(error.message)),
+                Err(error) => {
+                    slot.doc = before;
+                    (String::new(), slot.history.len(), None, Some(error.message))
+                }
             }
         });
         match result {
-            Some((json, undo, None)) => with_handle(json, handle, undo),
-            Some((_, _, Some(message))) => fail(&message),
+            Some((json, undo, count, None)) => {
+                let mut out = with_handle(json, handle, undo, 0);
+                if let Some(count) = count {
+                    let head = "{\"ok\":true,";
+                    if out.starts_with(head) {
+                        out = format!("{head}\"count\":{count},{}", &out[head.len()..]);
+                    }
+                }
+                out
+            }
+            Some((_, _, _, Some(message))) => fail(&message),
             None => fail("문서를 찾지 못했어요. 다시 열어 주세요."),
         }
     })
@@ -319,17 +354,93 @@ pub extern "system" fn Java_com_hsh_hwpviewer_HwpCore_nativeUndo<'local>(
     let json = guard(|| {
         let result = lock_slot(handle, |slot| {
             if slot.undo() {
-                Some((slot.doc.to_json(), slot.history.len()))
+                Some((slot.doc.to_json(), slot.history.len(), slot.future.len()))
             } else {
                 None
             }
         });
         match result {
-            Some(Some((json, undo))) => with_handle(json, handle, undo),
+            Some(Some((json, undo, redo))) => with_handle(json, handle, undo, redo),
             Some(None) => fail("되돌릴 편집이 없어요."),
             None => fail("문서를 찾지 못했어요. 다시 열어 주세요."),
         }
     });
+    to_jstring(&mut env, json)
+}
+
+
+/// 다시 실행 — 실행 취소로 물러난 편집을 다시 적용합니다.
+#[no_mangle]
+pub extern "system" fn Java_com_hsh_hwpviewer_HwpCore_nativeRedo<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jint,
+) -> jstring {
+    let json = guard(|| {
+        let result = lock_slot(handle, |slot| {
+            if slot.redo() {
+                Some((slot.doc.to_json(), slot.history.len(), slot.future.len()))
+            } else {
+                None
+            }
+        });
+        match result {
+            Some(Some((json, undo, redo))) => with_handle(json, handle, undo, redo),
+            Some(None) => fail("다시 실행할 편집이 없어요."),
+            None => fail("문서를 찾지 못했어요. 다시 열어 주세요."),
+        }
+    });
+    to_jstring(&mut env, json)
+}
+
+/// 편집 연산 모음 — op 에 따라 Rust 코어의 편집 기능을 부릅니다.
+/// replaceAll(a=찾을 말, b=바꿀 말) · insertTable(a=행, b=열) ·
+/// tableOp(a=작업, b=값) · headerFooter(a=header/footer, b=글) ·
+/// insertText(a=붙여넣을 글)
+#[no_mangle]
+pub extern "system" fn Java_com_hsh_hwpviewer_HwpCore_nativeOp<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jint,
+    op: JString<'local>,
+    path: JString<'local>,
+    a: JString<'local>,
+    b: JString<'local>,
+) -> jstring {
+    let op = get_string(&mut env, &op);
+    let path = get_string(&mut env, &path);
+    let a = get_string(&mut env, &a);
+    let b = get_string(&mut env, &b);
+    let json = after_edit_count(handle, move |doc| match op.as_str() {
+        "replaceAll" => edit::replace_all(doc, &a, &b).map(Some),
+        "insertTable" => {
+            let rows = a.trim().parse::<usize>().unwrap_or(2);
+            let cols = b.trim().parse::<usize>().unwrap_or(2);
+            edit::insert_table(doc, &path, rows, cols).map(|()| None)
+        }
+        "tableOp" => edit::table_op(doc, &path, &a, &b).map(|()| None),
+        "headerFooter" => edit::set_header_footer(doc, &a, &b).map(|()| None),
+        "insertText" => edit::insert_text(doc, &path, &a).map(|()| None),
+        other => Err(hwp_core::Error::new(format!("모르는 편집 연산이에요: {other}"))),
+    });
+    to_jstring(&mut env, json)
+}
+
+/// 그림 파일 바이트를 넣어 고른 문단 뒤에 둡니다.
+#[no_mangle]
+pub extern "system" fn Java_com_hsh_hwpviewer_HwpCore_nativeInsertImage<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jint,
+    path: JString<'local>,
+    data: JByteArray<'local>,
+) -> jstring {
+    let path = get_string(&mut env, &path);
+    let bytes = match env.convert_byte_array(&data) {
+        Ok(value) => value,
+        Err(_) => return to_jstring(&mut env, fail("그림 파일을 읽지 못했어요.")),
+    };
+    let json = after_edit(handle, move |doc| edit::insert_image(doc, &path, &bytes));
     to_jstring(&mut env, json)
 }
 

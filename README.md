@@ -1,4 +1,4 @@
-# HWP 뷰어 · 에디터 v1.1.6
+# HWP 뷰어 · 에디터 v1.2.0
 
 안드로이드 **한글 문서 뷰어 + 에디터** `com.hsh.hwpviewer`.
 `.hwp`(HWP 5.0)와 `.hwpx`(HWPX)를 **인터넷 없이 기기 안에서** 열어 종이처럼 펼쳐 읽고,
@@ -23,6 +23,21 @@
  │                직접 구현: FAT/MiniFAT, ZIP 읽기·쓰기, XML, BMP, CRC32       │
  └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+## v1.2.0 에서 바뀐 것
+
+**편집 기능 대폭 개선** (편집 판단·문서 변경은 전부 Rust 코어, 화면은 입력·표시만)
+- 글자: 굵게·기울임·밑줄·취소선, 위/아래첨자, 명조/고딕, 글자 색·음영,
+  크기 단계·목록, 자간·장평 조절. 고른 문단의 현재 서식이 버튼에 표시됩니다.
+- 문단: 정렬(양쪽/왼쪽/가운데/오른쪽), 줄 간격 목록, 들여쓰기/내어쓰기,
+  왼쪽 여백, 문단 앞뒤 간격, 글머리표·번호 매기기(이어지는 번호 자동 정리).
+- 편집: 실행 취소·다시 실행, 복사·잘라내기·붙여넣기, 전체 선택 표시,
+  찾기·바꾸기(문서 전체). 문단을 탭하면 선택되고 다시 탭하면 글 고치기가 열립니다.
+- 표: 표 삽입, 행·열 넣기/지우기, 칸 병합(오른쪽/아래)·나누기,
+  칸 배경색·테두리·세로 정렬.
+- 삽입: 그림(PNG·JPEG·GIF), 쪽 나누기, 머리말·꼬리말(`{쪽}` 자동 쪽 번호).
+- 편집 도구 모음을 묶음 구분선이 있는 리본형 가로 스크롤로 정리했습니다.
+- 모든 편집은 HWPX 저장 → 다시 열기 왕복 시험으로 확인합니다.
 
 ## v1.1.6 에서 바뀐 것
 
@@ -206,13 +221,13 @@ build.sh                     aapt2 → javac → d8 → pack → zipalign → ap
 ## 빌드·검증
 
 ```sh
-sh build.sh              # → dist/hwp-viewer-1.1.6.apk  (Rust + 앱 + 릴리스 서명)
+sh build.sh              # → dist/hwp-viewer-1.2.0.apk  (Rust + 앱 + 릴리스 서명)
 sh build.sh --no-rust    # 앱만 다시
 sh tools/verify_all.sh   # Rust 34 · JNI 35 · Java 86 · APK 확인
-python3 tools/preview.py # → downloads/hwp-viewer-1.1.6-preview.png
+python3 tools/preview.py # → downloads/hwp-viewer-1.2.0-preview.png
 ```
 
-서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 7`, `versionName 1.1.6`,
+서명: `app/hwpviewer.keystore` (alias `hwpviewer`), `versionCode 8`, `versionName 1.2.0`,
 minSdk 30 / targetSdk 34, `arm64-v8a`.
 APK 는 `resources.arsc` 를 **비압축(ZIP_STORED)** 으로 넣고 `zipalign -f 4` 하므로 Android 11+ 에 설치됩니다.
 
